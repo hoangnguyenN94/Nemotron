@@ -31,7 +31,9 @@
 | Step | Description | Consumes | Produces |
 | --- | --- | --- | --- |
 | [data_prep/pretrain_prep](data_prep/pretrain_prep/) | Tokenise raw text (HF datasets or local parquet/jsonl) into Megatron bin/idx shards and emit a blend.json that pretrain/megatron_bridge and pretrain/automodel can ingest directly. | filtered_jsonl | binidx |
+| [data_prep/prompt_pool](data_prep/prompt_pool/) | Build a deduplicated, decontaminated pool of verifiable RL prompts (math, MCQ, instruction following, reasoning, code, next-action tool use) from public datasets at pinned revisions, each with a scorer-readable reference. | raw_jsonl | training_jsonl |
 | [data_prep/rl_prep](data_prep/rl_prep/) | Resolve HuggingFace dataset references in an RL data blend and shard the output JSONL into the prompt / preference layout expected by rl/nemo_rl/*. | training_jsonl | training_jsonl |
+| [data_prep/self_harvest](data_prep/self_harvest/) | Turn a model's own thinking-ON / thinking-OFF samples per prompt into anchored-RLVR rows (label, shortest correct trace, L_off, solve rate g); generate mode harvests with offline vLLM (sharded, resumable). | raw_jsonl | training_jsonl |
 | [data_prep/sft_packing](data_prep/sft_packing/) | Apply the chat template, tokenize training JSONL, and pack examples into Megatron-Bridge-compatible Parquet shards for SFT. | training_jsonl | packed_parquet |
 
 ## env — Environment Profiles
@@ -72,6 +74,7 @@
 
 | Step | Description | Consumes | Produces |
 | --- | --- | --- | --- |
+| [rl/nemo_rl/anchored_rlvr](rl/nemo_rl/anchored_rlvr/) | Two-stage RL that keeps thinking-ON accuracy at lower reasoning cost: Stage 1 self-distils thinking-OFF answers from the model's own thinking-ON traces; Stage 2 runs GDPO with a solve-rate-gated length reward (NeMo-RL v0.8, LoRA). | training_jsonl, checkpoint_hf | checkpoint_hf |
 | [rl/nemo_rl/dpo](rl/nemo_rl/dpo/) | Direct Preference Optimisation alignment with NeMo-RL. Consumes a preference dataset (chosen / rejected pairs) and an SFT-trained checkpoint. | training_jsonl, checkpoint_megatron | checkpoint_megatron |
 | [rl/nemo_rl/rlhf](rl/nemo_rl/rlhf/) | RLHF with a learned judge / generative reward model on top of NeMo-RL's GRPO loop. Uses NeMo-Gym for GenRM-style comparison rewards by default. | training_jsonl, checkpoint_megatron, checkpoint_hf | checkpoint_megatron |
 | [rl/nemo_rl/rlvr](rl/nemo_rl/rlvr/) | RL with Verifiable Rewards via GRPO (NeMo-RL). Designed for tasks with programmatic reward signals such as math problem solving or unit-tested code. Use config/nemo_gym.yaml for NeMo-Gym resource-server rewards. | training_jsonl, checkpoint_megatron | checkpoint_megatron |

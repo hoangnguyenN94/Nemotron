@@ -1,0 +1,87 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Anchored RLVR Stage 2 on NVIDIA Nemotron 3.5 Lightning (30B-A3B), from the base model, 2 nodes x 8 H100.
+#
+# Thinking ON with the gated length reward (GatedGDPOEstimator). Every setting below matches the reference
+# implementation's Stage 2 except where the README lists a deviation.
+#
+# Backend: NeMo-RL's Automodel path as in its own Lightning recipe (examples/configs/recipes/llm/
+# dapo-nanov3.5-30BA3B-4n8g-automodel-ep8.yaml: EP 8, TE attention / linear, grouped-GEMM experts, router ignored by
+# activation checkpointing), with Automodel LoRA on the reference trainer's targets (q / k / v / o and the Mamba
+# in_proj; nemo_automodel nemotron_v3 uses the HF module names). Automodel LoRA wraps TE linears.
+
+defaults: base.yaml
+
+anchored:
+  stage: 2
+  family: nemotron_h
+  # Partial-credit and format signals for agentic / tool-call rows (plugin/scoring.py), the same for every model
+  agent_signals: {think_only: true, partial: true, msg_cover: 0.5, write_speed: 0.0, tool_speed: 0.0}  # tool_speed 0: no length reward on agent turns (keeps their planning)
+  # The reply turn's own token cap; the thinking cap is policy.generation.max_new_tokens
+  reply_cap: 1024
+
+grpo:
+  max_rollout_turns: 2  # turn 1: thinking (stops at the close, the end of turn or the cap); turn 2: the reply
+  adv_estimator:
+    name: gdpo          # replaced by the recipe's GatedGDPOEstimator
+
+policy:
+  # MTP speculative decoding loads the drafter from a local snapshot directory: set ANCHORED_MODEL_PATH to one.
+  model_name: ${oc.env:ANCHORED_MODEL_PATH,nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16}
+  max_total_sequence_length: 20480  # prompt 12,288 + Stage 1 reply 8,192 (Stage 2: 12,288 + 6,144 think + 1,024 reply)
+  make_sequence_length_divisible_by: 64
+  automodel_cfg:
+    expert_parallel_size: 8  # keeps the MoE all-to-all inside one node
+    activation_checkpointing: true
+    moe_parallelizer:
+      ignore_router_for_ac: true
+    # No expandable_segments (the official recipe sets it): with it, colocated refit shares the policy's buffers with
+    # vLLM through file descriptors (pidfd_getfd), which containers without ptrace rights refuse ("Operation not
+    # permitted"); classic CUDA IPC handles need no such right.
+    automodel_kwargs:
+      backend:
+        _target_: nemo_automodel.components.models.common.utils.BackendConfig
+        attn: te
+        linear: te
+        rms_norm: torch_fp32
+        experts: gmm
+        dispatcher: torch  # torch all-to-all: portable (deepep needs NVSHMEM IBGDA support on the nodes)
+        rope_fusion: false
+        enable_hf_state_dict_adapter: true
+    lora_cfg:
+      # Automodel matches the full dotted module name (model.layers.N.mixer.q_proj): wildcard patterns
+      target_modules: ['*.q_proj', '*.k_proj', '*.v_proj', '*.o_proj', '*.in_proj']
+  generation:
+    max_new_tokens: 6144  # per turn: the thinking cap; the reply turn is capped at anchored.reply_cap (1,024)
+    vllm_cfg:
+      # CUDA graphs on (the official recipe runs vLLM with enforce_eager, which makes generation dominate the step)
+      tensor_parallel_size: 4  # 4 engines x 4 GPUs: faster per-sequence decode for the longest rollouts
+      gpu_memory_utilization: 0.6
+      enforce_eager: false
+    vllm_kwargs:
+      # The model's own MTP head drafts 3 tokens per step (vLLM speculative decoding, exact sampling: every draft is
+      # verified by the full model). NeMo-RL v0.8 loads the drafter from the checkpoint (load_mtp_weights_from_disk;
+      # LoRA does not train it). Gemma 4 has no MTP head, so it runs without.
+      speculative_config:
+        method: mtp
+        num_speculative_tokens: 3
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/path/to/self_harvest/n35/stage2.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-stage2}

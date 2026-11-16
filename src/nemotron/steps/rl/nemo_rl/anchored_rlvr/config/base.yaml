@@ -1,0 +1,192 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Anchored RLVR: the recipe's settings on top of NeMo-RL v0.8.0's own GRPO defaults
+# (nemo_rl_grpo_base_v0.8.0.yaml = examples/configs/grpo_math_1B.yaml at tag v0.8.0, unchanged).
+#
+# Not runnable alone: a {family}_stage{1,2}.yaml overlay sets the model, its backend and the stage. Every upstream
+# default that would silently change the recipe is set explicitly here, and the runner refuses a config that changes
+# one of them (plugin/runner.py validate_config).
+#
+# Recipe: 16 prompts x 8 rollouts per step, two optimizer steps per batch, AdamW lr 2e-5 / wd 0 / betas (0.9, 0.99) on
+# a constant schedule, grad clip 1.0, PPO clip [0.2, 0.28], truncated importance weights capped at 2 (vLLM vs trainer
+# numerics), k3 KL 0.01 to the base model with the log-ratio clamped to ±10, temperature 1.0, top-p 1.0, LoRA r 64 /
+# alpha 128.
+
+defaults: nemo_rl_grpo_base_v0.8.0.yaml
+
+run:
+  env:
+    container_image: nvcr.io/nvidia/nemo-rl:v0.8.0
+
+# The recipe's own settings (removed by the runner before NeMo-RL sees the config).
+anchored:
+  stage: null              # 1 (thinking OFF, self-distillation) or 2 (thinking ON, gated length reward)
+  family: null             # nemotron_h | qwen3_5 | gemma4 | qwen3 (prompt layout, think close, end of turn)
+  w_correct: 1.0           # Stage 2: weight of the correctness term
+  w_speed: 1.0             # Stage 2: weight of the g-weighted speed term
+  beta: 0.5                # Stage 1: weight of the dense teacher term
+  teacher_clip: 3.0        # Stage 1: per-token clip of log p_T - log p_pi
+  teacher_center: true     # Stage 1: centre the dense term per sequence
+  teacher_max_tokens: 20480 # Stage 1: no teacher term on views longer than this (= max_total_sequence_length)
+  init_adapter: null       # a PEFT adapter dir to start from (NeMo-RL LoRA warm start, e.g. Stage 2 from the Stage 1 adapter)
+  lora_only_refit: true    # colocated Automodel LoRA: refit through plugin/refit_worker (LoRA merged under activation checkpointing)
+  refit_scope: lora        # lora: the LoRA-wrapped linears only | full: every tensor (stock volume, merge fixed)
+  fused_lm_head: true      # training loss via fused lm_head + log-probs (Automodel; plugin/fused_lm_head.py)
+
+grpo:
+  num_prompts_per_step: 16
+  num_generations_per_prompt: 8
+  max_rollout_turns: 1
+  max_num_epochs: 1000      # rows are revisited until max_num_steps, as the reference trainer's cyclic cursor
+  max_num_steps: 300
+  normalize_rewards: true
+  use_leave_one_out_baseline: false
+  val_period: 0             # no in-training validation: evaluate checkpoints with eval/model_eval
+  val_at_start: false
+  val_at_end: false
+  max_val_samples: null
+  val_batch_size: null
+  seed: 0
+  overlong_filtering: false
+  use_dynamic_sampling: false
+  adv_estimator:
+    name: null              # grpo (Stage 1) | gdpo (Stage 2): the native estimator the runner replaces
+    normalize_rewards: true
+    use_leave_one_out_baseline: false
+
+loss_fn:
+  reference_policy_kl_penalty: 0.01
+  reference_policy_kl_type: k3
+  kl_input_clamp_value: 10.0
+  kl_output_clamp_value: null
+  ratio_clip_min: 0.2
+  ratio_clip_max: 0.28
+  use_importance_sampling_correction: true
+  truncated_importance_sampling_type: tis
+  truncated_importance_sampling_ratio: 2.0
+
+policy:
+  model_name: null          # set by the overlay
+  tokenizer:
+    name: ${policy.model_name}
+    chat_template_kwargs: null  # the processor renders prompts itself (enable_thinking per stage)
+  train_global_batch_size: 64   # 128 rollouts per step -> two optimizer steps
+  train_micro_batch_size: 1
+  logprob_batch_size: 1
+  max_total_sequence_length: 12288
+  logprob_chunk_size: 2048
+  automodel_cfg:
+    lora_cfg:
+      enabled: true
+      target_modules: []    # set by the family overlay (the reference trainer's HF PEFT targets)
+      exclude_modules: []
+      match_all_linear: false
+      dim: 64
+      alpha: 128
+      dropout: 0.0
+      dropout_position: post
+      lora_A_init: uniform  # kaiming_uniform(a=sqrt(5)), PEFT's default (lora_B starts at 0 either way)
+      use_triton: false
+  sequence_packing:
+    enabled: false
+  dynamic_batching:
+    # Group rollouts into micro-batches of up to one max-length sequence of tokens. Loss and gradients are unchanged
+    # (NeMo-RL normalises by global token counts); only the forward grouping changes. Sequence packing stays off:
+    # varlen attention is not supported by the hybrid Mamba / gated-DeltaNet layers.
+    enabled: true
+    train_mb_tokens: ${policy.max_total_sequence_length}
+    logprob_mb_tokens: ${policy.max_total_sequence_length}  # must hold one full sequence (NeMo-RL asserts it)
+    sequence_length_round: 64
+  max_grad_norm: 1.0
+  optimizer:
+    name: torch.optim.AdamW
+    kwargs:
+      lr: 2.0e-5
+      weight_decay: 0.0
+      betas: [0.9, 0.99]
+      eps: 1.0e-8
+      foreach: false
+      fused: false
+  scheduler:
+    - name: torch.optim.lr_scheduler.ConstantLR
+      kwargs:
+        factor: 1.0
+        total_iters: 10000000000
+    - milestones: []        # NeMo-RL builds a SequentialLR and needs the milestones entry even for one scheduler
+  generation:
+    max_new_tokens: 7168
+    temperature: 1.0
+    top_p: 1.0
+    top_k: null
+    stop_token_ids: null    # Stage 2: the runner sets [think close, end of turn]
+    vllm_cfg:
+      # Async engine: each rollout runs its turns on its own (run_async_multi_turn_rollout; Stage 2's reply turn starts
+      # when that sample's thinking ends). Same weights and sample distribution (this is not async GRPO).
+      async_engine: true
+      gpu_memory_utilization: 0.6
+      max_model_len: ${policy.max_total_sequence_length}
+      enable_vllm_metrics_logger: false
+      use_tqdm: false
+    vllm_kwargs:
+      # vLLM's default of 1,024 can exceed the number of Mamba cache blocks of hybrid models at long context, and the
+      # engine then refuses CUDA graph capture. A step has 16 x 8 = 128 rollouts, so 256 never limits a step.
+      max_num_seqs: 256
+
+data:
+  max_input_seq_length: 12288  # prompt cap in tokens, the same for every model
+  # The rows are shuffled once by data_prep/self_harvest (seed 0) and the reference trainer read them in file order,
+  # 16 per step: no reshuffle, so step N trains on the reference's step-N prompts.
+  shuffle: false
+  num_workers: 1
+  use_multiple_dataloader: false
+  train:
+    dataset_name: ResponseDataset
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/path/to/self_harvest/stage2.jsonl}
+    split_validation_size: 0   # NeMo-RL's base holds out 5% for validation; the recipe trains on every row
+  validation: null
+  default:
+    processor: anchored_rlvr
+    env_name: anchored_rlvr
+    prompt_file: null
+    system_prompt_file: null
+
+env:
+  anchored_rlvr: {}        # thinking / close_text / eot_text are filled in by the runner from anchored.stage / family
+
+checkpointing:
+  enabled: true
+  checkpoint_dir: ${oc.env:ANCHORED_OUTPUT_DIR,./output/anchored_rlvr}/checkpoints
+  metric_name: null
+  higher_is_better: true
+  keep_top_k: 1000000        # keep every checkpoint
+  save_period: 20
+  save_optimizer: true
+
+logger:
+  log_dir: ${oc.env:ANCHORED_OUTPUT_DIR,./output/anchored_rlvr}/logs
+  num_val_samples_to_print: 0
+  wandb_enabled: ${oc.decode:${oc.env:WANDB_ENABLED,false}}
+  tensorboard_enabled: false
+  mlflow_enabled: false
+  swanlab_enabled: false
+  monitor_gpus: true
+  wandb:
+    project: ${oc.env:WANDB_PROJECT,anchored-rlvr}
+    entity: ${oc.env:WANDB_ENTITY,nvidia}
+    name: ${oc.env:WANDB_NAME,anchored-rlvr}
+
+cluster:
+  gpus_per_node: 8
+  num_nodes: 2

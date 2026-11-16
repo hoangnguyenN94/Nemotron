@@ -1,0 +1,82 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[step]
+id = "data_prep/self_harvest"
+name = "Self-Harvest Prep (anchored RLVR rows)"
+category = "data_prep"
+description = """\
+Turn a model's own thinking-ON and thinking-OFF samples per prompt (a self-harvest)
+into the prompt rows of rl/nemo_rl/anchored_rlvr: each row's shortest correct trace,
+its non-thinking length L_off and solve rate g, with Stage 2's hard rows repeated.
+Import mode reproduces the reference trainer's selection; generate mode is a sharded,
+resumable offline-vLLM harvester with the reference labelling (verified / majority)."""
+tags = ["data_prep", "rl", "grpo", "self-harvest", "length", "jsonl"]
+
+[[consumes]]
+type = "raw_jsonl"
+description = "Thinking-ON and thinking-OFF harvests of the policy model (jsonl or run dirs with shards/), or a prompt jsonl in generate mode."
+required = true
+
+[[produces]]
+type = "training_jsonl"
+description = "stage1.jsonl and stage2.jsonl (messages, id, label, domain, L_off, g, trace) plus summary.json."
+
+[[parameters]]
+name = "mode"
+description = "import (existing harvests) or generate (offline-vLLM harvest, needs GPUs)."
+default = "import"
+
+[[parameters]]
+name = "model"
+description = "Tokenizer used to count L_off: the policy model (pin its revision)."
+
+[[parameters]]
+name = "harvest"
+description = "Thinking-ON harvest: labels, traces, the train split."
+
+[[parameters]]
+name = "off_harvest"
+description = "Thinking-OFF harvest of the same prompts: L_off and g."
+
+[[parameters]]
+name = "filters.hard_share"
+description = "Stage 2: rows with g < solved_at repeated to ~this share of the rows."
+default = 0.3
+
+[[parameters]]
+name = "label.min_agreement"
+description = "Generate mode: share of finished samples that must agree for a majority label (prompts without a reference)."
+default = 0.75
+
+[[parameters]]
+name = "generate.num_shards"
+description = "Generate mode: number of parallel jobs; each harvests the prompts whose id hash falls in generate.shard."
+default = 1
+
+[[strategies]]
+when = "Reproducing the reference row selection"
+then = "Use mode=import on the original harvests with the model's own tokenizer and revision; compare summary.json (rows, hard rows, L_off_mean, g_mean) with the reference trainer's model/gate log events."
+
+[[errors]]
+name = "no_checkable_rows"
+recovery = "Check that the ON harvest has verified or majority labels on train-split ids and that the OFF harvest covers the same ids with finished samples."
+
+[[errors]]
+name = "ifeval_scorer_missing"
+recovery = "Install the scorer's IFEval deps: pip install --no-deps lm-eval==0.4.8 langdetect immutabledict 'nltk>=3.9.1'."
+
+[reference]
+skill = "src/nemotron/steps/data_prep/self_harvest/README.md"
+script = "src/nemotron/steps/data_prep/self_harvest/harvest.py"

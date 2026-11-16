@@ -1,0 +1,61 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Nemotron RL blend (~30k prompts): NVIDIA RL datasets (math, MCQ, instruction following, reasoning gym, competitive
+# code) + next-action tool use (Pivot sets with grounded calls, Nemotron-Agentic-v1, When2Call).
+#
+#   PROMPT_POOL_TAU2_TOOLS=<tau2_tools.json> PROMPT_POOL_TAU2_TASKS='<tau2 data>/domains/*/tasks*.json' \
+#   PROMPT_POOL_AGENT_BENCH_TASKS='<agent benchmark>/data/*_dataset.json' \
+#     uv run nemotron steps run data_prep/prompt_pool -c nemotron_rl_blend
+#
+# Reproducing the reference pool needs all three files: the τ²-bench tool list (exported from the tau2 package:
+# {"domains": {name: {"tools": [...]}}}) filters Nemotron-Agentic-v1, and the benchmark task files are eval texts.
+
+output_dir: ${oc.env:PROMPT_POOL_DIR,./output/data_prep/prompt_pool/nemotron_rl_blend}
+seed: 0
+
+decontamination:
+  ngram: 13
+  guru_revision: 2e2790a962a3c099bfb5ea61389cbf98a5ea439b
+  ifeval_revision: 966cd89545d6b6acfd7638bc708b98261ca58e84
+  lcb_revision: 0fe84c3912ea0c4d4a78037083943e8f0c4dd505
+  bench_files:
+    - ${oc.env:PROMPT_POOL_TAU2_TASKS,null}
+    - ${oc.env:PROMPT_POOL_AGENT_BENCH_TASKS,null}
+
+sources:
+  nv_math:
+    files:
+      omr: {count: 3000, max_answer_chars: 40}
+      acereason: {count: 2000, max_answer_chars: 40}
+  nv_mcqa: {count: 5000, pass_rate: [0.0, 0.9]}
+  nv_if: {count: 6300, max_constraints: 5}
+  nv_rgym: {count: 6700, per_task: 150, max_answer_chars: 60}
+  nv_code: {count: 2100, min_tests: 3}
+  toolpivot_grounded:
+    oversample: 4
+    files:
+      conv: {count: 3500, per_group: 25, call_share: 0.667, max_chars: 24000}
+      fc: {revision: 0ac34ec81bb6976d3746407df306a57ce48f0bd8, count: 500, per_group: 25, call_share: 0.5, max_chars: 24000}
+  nemotron_agentic:
+    revision: 650d590978ca35c8f1ecea2faf136e5fac421b62
+    file: data/interactive_agent.jsonl
+    tau2_tools_file: ${oc.env:PROMPT_POOL_TAU2_TOOLS,null}
+    steps_per_dialog: 2
+    count: 2750
+    call_share: 0.667
+  when2call:
+    revision: 0582f7749df63a96fdc3070932e83e72396ace53
+    count: 1500
+    call_share: 0.5

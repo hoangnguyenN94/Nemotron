@@ -1,0 +1,45 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# NVIDIA Nemotron 3.5 Lightning 30B-A3B, Stage 1: thinking OFF, LoRA from scratch, correctness (GDPO) plus the dense
+# self-distillation term from the base model reading the thinking-ON prompt, the row's shortest correct trace and the
+# think close (beta 0.5, clip +-3, centred per sequence). OFF rollouts are capped at 8,192 tokens; lr 2e-5, KL 0.01,
+# 16 x 8 rollouts, two optimizer steps per batch and 300 steps come from base.yaml.
+# The backend (Automodel EP 8, TE, LoRA targets, vLLM) is Stage 2's. Stage 2 then starts from this adapter with
+# anchored.init_adapter (the runner anchors its KL reference to the base model).
+
+defaults: n35_stage2.yaml
+
+anchored:
+  stage: 1
+
+grpo:
+  max_rollout_turns: 1  # one OFF answer
+  adv_estimator:
+    name: grpo          # replaced by the recipe's SelfDistillEstimator
+
+policy:
+  # Teacher views are the ON prompt + the row's trace (<= 32,000 characters) + the student's reply: longer than any
+  # rollout. A longer view gets no teacher term (logged).
+  max_total_sequence_length: 20480  # prompt 12,288 + Stage 1 reply 8,192 (Stage 2: 12,288 + 6,144 think + 1,024 reply)
+  generation:
+    max_new_tokens: 8192  # OFF reply cap, the same for every model
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/path/to/self_harvest/n35/stage1.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-stage1}

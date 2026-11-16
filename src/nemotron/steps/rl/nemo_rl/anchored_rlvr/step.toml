@@ -1,0 +1,84 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[step]
+id = "rl/nemo_rl/anchored_rlvr"
+name = "RL — Anchored RLVR: learning how long to think (NeMo-RL)"
+category = "rl"
+description = """\
+GRPO for hybrid reasoning models that shortens the thinking mode without losing its accuracy. The length reward of a
+correct thinking response is anchored on the model's own non-thinking answer (its length L_off and its solve rate g),
+with GDPO-style per-reward normalisation. Stage 1 (thinking OFF, on-policy self-distillation) and Stage 2 (thinking
+ON, gated length reward) run on an unmodified NeMo-RL v0.8.0 with LoRA."""
+tags = ["rl", "rlvr", "grpo", "gdpo", "reasoning-length", "hybrid-reasoning", "lora", "nemo-rl"]
+
+[[consumes]]
+type = "training_jsonl"
+description = "data_prep/self_harvest rows: messages, label, domain, L_off, g (and trace for Stage 1)."
+required = true
+
+[[consumes]]
+type = "checkpoint_hf"
+description = "Base hybrid reasoning model (thinking ON / OFF chat template)."
+required = true
+
+[[produces]]
+type = "checkpoint_lora"
+description = "LoRA adapter (NeMo-RL checkpoints, step_*/policy/weights)."
+
+[[parameters]]
+name = "anchored.stage"
+description = "1: thinking OFF self-distillation; 2: thinking ON with the gated length reward."
+
+[[parameters]]
+name = "anchored.family"
+description = "Prompt layout, think close and end of turn: nemotron_h | qwen3_5 | gemma4 | qwen3."
+
+[[parameters]]
+name = "loss_fn.reference_policy_kl_penalty"
+description = "k3 KL to the base model (0.01 in the recipe); also Stage 1's teacher is the reference policy."
+default = 0.01
+
+[[parameters]]
+name = "grpo.num_prompts_per_step"
+description = "16 prompts x 8 rollouts per step in the recipe."
+default = 16
+
+[[parameters]]
+name = "policy.generation.max_new_tokens"
+description = "Stage 2: the thinking cap per turn (6,144); the environment forces the think close at the cap."
+
+[[strategies]]
+when = "You want Stage 2 only, from the base model"
+then = "Use config/n35_stage2.yaml with the self_harvest stage2.jsonl; no adapter needed."
+
+[[strategies]]
+when = "Training accuracy collapses while tokens keep falling"
+then = "Check anchored/live_share and the g histogram of the data; raise loss_fn.reference_policy_kl_penalty."
+
+[[errors]]
+name = "config_changes_recipe"
+recovery = "The runner lists every NeMo-RL setting that differs from the recipe; restore it or drop the override."
+
+[[errors]]
+name = "stage2_from_adapter"
+recovery = "NeMo-RL anchors the KL reference to restored adapters; run Stage 2 from the base model (see README)."
+
+[[errors]]
+name = "scorer_packages_missing"
+recovery = "Set ANCHORED_PREPARE_NODES=1 so every Ray node installs the IFEval scorer packages."
+
+[reference]
+skill = "src/nemotron/steps/rl/nemo_rl/anchored_rlvr/README.md"
+script = "https://github.com/NVIDIA-NeMo/RL/blob/v0.8.0/examples/run_grpo.py"

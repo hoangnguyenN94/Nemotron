@@ -1,0 +1,72 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[step]
+id = "data_prep/prompt_pool"
+name = "Prompt Pool (verifiable RL prompts)"
+category = "data_prep"
+description = """\
+Build a deduplicated, decontaminated pool of verifiable prompts (math, STEM MCQ,
+instruction following, reasoning puzzles, competitive code, next-action tool use)
+from public datasets at pinned revisions. Every prompt carries its reference
+(answer, ifeval: constraints, code: unit tests or toolcall: expected action).
+Same config and seed give the same ids in the same order."""
+tags = ["data_prep", "rl", "prompts", "decontamination", "jsonl"]
+
+[[consumes]]
+type = "raw_jsonl"
+description = "Hugging Face dataset repos at pinned revisions (parquet / jsonl files), optional local tool / benchmark task files."
+required = true
+
+[[produces]]
+type = "training_jsonl"
+description = "prompts.jsonl ({id, source, domain, messages, reference, meta[, tools]}) plus summary.json."
+
+[[parameters]]
+name = "sources"
+description = "Mapping of loader name -> loader config, loaded in this order (see README for every loader's keys)."
+
+[[parameters]]
+name = "seed"
+description = "Sampling and final-shuffle seed."
+default = 0
+
+[[parameters]]
+name = "decontamination.ngram"
+description = "Word n-gram length shared with an eval item that flags a prompt."
+default = 13
+
+[[parameters]]
+name = "decontamination.bench_files"
+description = "Globs of agent-benchmark task files; every string of 60+ characters in them is an eval text."
+
+[[parameters]]
+name = "output_dir"
+description = "Where prompts.jsonl and summary.json are written."
+
+[[strategies]]
+when = "Reproducing an earlier pool"
+then = "Keep seed, source order, counts and every revision pin identical; compare summary.json (total, by_domain, dropped, available) with the earlier run."
+
+[[errors]]
+name = "unknown_prompt_source"
+recovery = "Use one of the loader names listed in the README (chat-style sources without a commercial licence are not included)."
+
+[[errors]]
+name = "revision_not_found"
+recovery = "A pinned dataset revision was removed upstream; pick the new revision and expect a different pool."
+
+[reference]
+skill = "src/nemotron/steps/data_prep/prompt_pool/README.md"
+script = "src/nemotron/steps/data_prep/prompt_pool/pool.py"

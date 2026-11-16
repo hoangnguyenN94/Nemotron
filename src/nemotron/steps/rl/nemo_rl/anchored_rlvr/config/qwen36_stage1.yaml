@@ -1,0 +1,40 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Anchored RLVR Stage 1 on qwen36: thinking OFF, LoRA from scratch, correctness (GDPO) plus the dense
+# self-distillation term (beta 0.5, clip +-3, centred). Same Stage 1 settings and limits as n35_stage1.yaml:
+# OFF reply cap 8,192 tokens. Backend and model identity come from qwen36_stage2.yaml.
+
+defaults: qwen36_stage2.yaml
+
+anchored:
+  stage: 1
+
+grpo:
+  max_rollout_turns: 1
+  adv_estimator:
+    name: grpo
+
+policy:
+  max_total_sequence_length: 20480  # prompt 12,288 + Stage 1 reply 8,192 (Stage 2: 12,288 + 6,144 think + 1,024 reply)
+  generation:
+    max_new_tokens: 8192
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/path/to/self_harvest/qwen36/stage1.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-qwen36-stage1}

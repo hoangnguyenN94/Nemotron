@@ -1,0 +1,79 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Anchored RLVR Stage 2 on Gemma-4-26B-A4B-it, 2 nodes x 8 H100.
+#
+# Every recipe setting and limit is base.yaml's / n35_stage2.yaml's. Only model identity and backend differ: model id,
+# chat layout (gemma4), LoRA module names (language-model self-attention q / k / v / o only; the vision and audio
+# towers have their own q_proj and stay frozen), Automodel MoE backend after NeMo-RL's dapo-gemma4-26ba4b-it automodel
+# recipes (v0.8.0), and vLLM text-only.
+
+defaults: base.yaml
+
+anchored:
+  stage: 2
+  family: gemma4
+  # Partial-credit and format signals for agentic / tool-call rows (plugin/scoring.py), the same for every model
+  agent_signals: {think_only: true, partial: true, msg_cover: 0.5, write_speed: 0.0, tool_speed: 0.0}  # tool_speed 0: no length reward on agent turns (keeps their planning)
+  # The reply turn's own token cap; the thinking cap is policy.generation.max_new_tokens
+  reply_cap: 1024
+
+grpo:
+  max_rollout_turns: 2
+  adv_estimator:
+    name: gdpo
+
+policy:
+  model_name: google/gemma-4-26B-A4B-it
+  max_total_sequence_length: 20480  # prompt 12,288 + Stage 1 reply 8,192 (Stage 2: 12,288 + 6,144 think + 1,024 reply)
+  make_sequence_length_divisible_by: 64
+  automodel_cfg:
+    expert_parallel_size: 8  # keeps the MoE all-to-all inside one node
+    activation_checkpointing: true
+    env_vars:
+      TORCH_DISABLE_NATIVE_JIT: "1"
+    automodel_kwargs:
+      backend:
+        _target_: nemo_automodel.components.models.common.utils.BackendConfig
+        attn: te
+        linear: te
+        rms_norm: te
+        experts: gmm
+        dispatcher: torch  # torch all-to-all: portable (deepep needs NVSHMEM IBGDA support on the nodes)
+        fake_balanced_gate: false
+        rope_fusion: false
+        enable_hf_state_dict_adapter: true
+      freeze_config:
+        freeze_vision_tower: true
+        freeze_audio_tower: true
+        freeze_language_model: false
+    lora_cfg:
+      target_modules: ['*language_model.layers.*.self_attn.q_proj', '*language_model.layers.*.self_attn.k_proj',
+                       '*language_model.layers.*.self_attn.v_proj', '*language_model.layers.*.self_attn.o_proj']
+  generation:
+    max_new_tokens: 6144
+    vllm_cfg:
+      tensor_parallel_size: 4  # 4 engines x 4 GPUs: faster per-sequence decode for the longest rollouts
+      gpu_memory_utilization: 0.6
+      enforce_eager: false
+    vllm_kwargs:
+      language_model_only: true
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/path/to/self_harvest/gemma4/stage2.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-gemma4-stage2}

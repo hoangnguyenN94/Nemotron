@@ -1,0 +1,61 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Self-harvest data prep (CPU): the model's own ON / OFF harvests -> rlvr anchored rows.
+#
+#   uv run nemotron steps run data_prep/self_harvest -c n35 harvest=<ON harvest> off_harvest=<OFF harvest>
+#
+# The tokenizer counts L_off; use the policy model's own (and the harvest's revision).
+
+mode: import                 # import | generate (offline vLLM; GPUs)
+model: null                  # tokenizer / generation model
+revision: null
+family: null                 # generate mode: nemotron_h | qwen3_5 | gemma4 | qwen3
+harvest: ${oc.env:ANCHORED_ON_HARVEST,null}       # thinking-ON harvest (jsonl or run dir with shards/)
+off_harvest: ${oc.env:ANCHORED_OFF_HARVEST,null}  # thinking-OFF harvest
+prompts: null                # generate mode: jsonl of {id, domain, messages, reference[, tools]} (data_prep/prompt_pool)
+output_dir: ${oc.env:ANCHORED_PREP_DIR,./output/data_prep/self_harvest}
+stages: [1, 2]
+# Row labels per stage: harvest = verified / majority label with a label-matching ON trace;
+# reference = every prompt, labelled by its reference (the same rows for every model)
+labels:
+  stage1: harvest
+  stage2: harvest
+seed: 0
+
+# Values from the reference implementation's trainer.
+filters:
+  max_prompt_chars: 6000
+  max_trace_chars: 32000
+  max_response_chars: 6000
+  rl_max_trace_chars: 32000
+  solved_at: 0.5             # Stage 2: rows with g below this are "hard"
+  hard_share: 0.3            # Stage 2: hard rows repeated to ~this share of all rows
+
+# generate mode: per-prompt labels (labels.py). Answer rows: verified = a sample matches the reference; majority = no
+# reference and >= min_agreement of the finished samples agree. ifeval / toolcall / code rows: verified by their scorer.
+label:
+  min_agreement: 0.75
+
+generate:
+  samples: 4                 # thinking-ON samples per prompt
+  off_samples: null          # thinking-OFF samples per prompt (null: same as samples)
+  max_on_tokens: 16384
+  max_off_tokens: 4096
+  temperature: 1.0
+  top_p: 1.0
+  tensor_parallel_size: 1
+  chunk_size: 256            # prompts per vLLM call (and per resume checkpoint)
+  shard: 0                   # this job's shard of the prompts (id hash): run num_shards jobs with shard 0 .. n-1
+  num_shards: 1
