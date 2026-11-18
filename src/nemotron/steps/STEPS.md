@@ -48,7 +48,7 @@
 | --- | --- | --- | --- |
 | [eval/model_eval](eval/model_eval/) | Deploy a Megatron Bridge checkpoint behind an OpenAI-compatible endpoint, or evaluate an existing hosted endpoint, with NeMo Evaluator Launcher. | checkpoint_megatron (optional) | eval_results |
 | [eval/multilingual_eff](eval/multilingual_eff/) | Accuracy and output tokens with thinking ON and OFF in English, Vietnamese and Hindi (MGSM, GSM8K, PolyMath, PluraMath, MMLU-ProX, VMLU, MILU, m-ArenaHard, τ-bench 2.0, SEATau), each paired with English on the same items, against an endpoint you host. | checkpoint_hf | eval_results |
-| [eval/mr_l2](eval/mr_l2/) | Score existing generation traces for native-reasoning L2 (`in_language_95`): word-weighted language share of thinking remainders after stripping maths, code, MCQ option recap, and copied question text. CPU-only. Also writes a fail-mode analysis (English CoT, English closer, mixed share, loop). | eval_traces_jsonl | eval_results |
+| [eval/mr_l2](eval/mr_l2/) | Score existing generation traces for native-reasoning L2 (`in_language_95`): word-weighted language share of thinking remainders after stripping maths, code, MCQ option recap, and copied question text. Also writes a fail-mode analysis (English CoT, English closer, mixed share, loop). | eval_traces_jsonl | eval_results |
 
 ## optimize — Model Optimization
 
