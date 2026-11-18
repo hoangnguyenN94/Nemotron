@@ -17,6 +17,7 @@ how you know SFT, RL, optimization, or conversion actually helped.
 |---|---|---|---|
 | Run a benchmark suite via NeMo Evaluator Launcher | [`eval/model_eval`](model_eval/README.md) | hosted endpoint or `checkpoint_megatron` | `eval_results` |
 | Measure reasoning cost and accuracy, thinking ON / OFF, in en / vi / hi | [`eval/multilingual_eff`](multilingual_eff/README.md) | hosted endpoint (vLLM) | `eval_results` |
+| Score think-language L2 (`in_language_95`) on existing traces | [`eval/mr_l2`](mr_l2/README.md) | `eval_traces_jsonl` (`traces.jsonl`) | `eval_results` |
 
 ## Data And Artifact Flow
 
@@ -27,6 +28,10 @@ hosted endpoint
 checkpoint_megatron (concrete iter_*)
   -> eval/model_eval (NeMo Evaluator Launcher deploys + runs)
   -> eval_results
+
+traces.jsonl (raw generations with <think>…</think>)
+  -> eval/mr_l2
+  -> eval_results (in_language_95_rate, fail-mode analysis)
 ```
 
 If a Megatron-Bridge step produced the checkpoint, point at the concrete
@@ -39,3 +44,4 @@ Megatron path.
 - Don't compare scores across endpoint types or generation settings.
 - Don't ship hosted API keys in YAML; store the variable name only.
 - Don't treat a `limit_samples=1` smoke as evidence of model quality.
+- Don't read a low L2 as English-only CoT until `eval/mr_l2` analysis.json is inspected.
