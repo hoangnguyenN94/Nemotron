@@ -88,7 +88,12 @@ def run_anchored_grpo(*, config_path: Path, overrides: list[str] | None = None) 
     from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin import processor as anchored_processor
 
     stage, family = anchored["stage"], anchored["family"]
-    anchored_processor.register(stage=stage, family=family)
+    anchored_processor.register(stage=stage, family=family, think_cap=anchored.get("think_cap_msg"),
+                                v11=anchored.get("v11") or None)
+    if anchored.get("v11"):
+        print(f"v11 (adaptive no-think, reply length, speak-before-tools): {anchored['v11']}")
+    if anchored.get("think_cap_msg"):
+        print(f"think cap on message rows (v8.1): {anchored['think_cap_msg']}")
     anchored_env.register()
 
     master_config = grpo.MasterConfig(**config)
@@ -280,6 +285,19 @@ def validate_config(config: dict[str, Any], anchored: dict[str, Any]) -> list[st
         if stage != 2:
             problems.append("anchored.kl_split applies to stage 2 only")
         problems.extend(check_kl_split(anchored["kl_split"]))
+    tc = anchored.get("think_cap_msg")
+    if tc:
+        if stage != 2:
+            problems.append("anchored.think_cap_msg applies to stage 2 only")
+        if not anchored.get("reply_cap"):
+            problems.append("anchored.think_cap_msg needs anchored.reply_cap (its vLLM worker applies the cap)")
+        try:
+            ok = int(tc["cap"]) > 0 and 0.0 < float(tc["frac"]) <= 1.0
+        except (TypeError, ValueError, KeyError):
+            ok = False
+        if not ok:
+            problems.append(f"anchored.think_cap_msg must be {{cap: int > 0, frac: (0, 1]}}, got {tc!r}")
+    problems.extend(check_v11(anchored))
     if stage == 1 and float(anchored.get("beta", 0.5)) and float(loss.get("reference_policy_kl_penalty", 0.0)) <= 0:
         problems.append(
             "Stage 1's teacher is NeMo-RL's reference policy: loss_fn.reference_policy_kl_penalty must be > 0"
@@ -356,6 +374,32 @@ def anchor_reference_to_base(policy: Any) -> int:
     return counts[0]
 
 
+def check_v11(anchored: dict[str, Any]) -> list[str]:
+    """Problems with the opt-in ``anchored.v11`` block (empty when unset or valid)."""
+    v = anchored.get("v11")
+    if not v:
+        return []
+    out = []
+    if anchored.get("stage") != 2:
+        out.append("anchored.v11 applies to stage 2 only")
+    if not anchored.get("agent_signals"):
+        out.append("anchored.v11 needs anchored.agent_signals (its rewards sit on the agent-signal path)")
+    unknown = set(v) - {"nothink", "reply_len", "pre_tool", "budget", "dup_call", "empty_penalty"}
+    if unknown:
+        out.append(f"anchored.v11: unsupported keys {sorted(unknown)}")
+    nt = v.get("nothink") or {}
+    if nt:
+        if not anchored.get("reply_cap"):
+            out.append("anchored.v11.nothink needs anchored.reply_cap (its vLLM worker forces the close)")
+        for k in ("agent", "reason"):
+            if not 0.0 <= float(nt.get(k, 0.0)) <= 1.0:
+                out.append(f"anchored.v11.nothink.{k} must be in [0, 1]")
+    pt = v.get("pre_tool") or {}
+    if pt and not str(pt.get("text") or "").strip():
+        out.append("anchored.v11.pre_tool needs the instruction text")
+    return out
+
+
 def build_estimator(anchored: dict[str, Any], config: dict[str, Any], *, pad_id: int = 0, close_id: int | None = None):
     """The stage's advantage estimator from the ``anchored`` block and the NeMo-RL config."""
     from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.advantage import GatedGDPOEstimator, SelfDistillEstimator
@@ -373,6 +417,7 @@ def build_estimator(anchored: dict[str, Any], config: dict[str, Any], *, pad_id:
             close_text=env_cfg.get("close_text"),
             eot_text=env_cfg.get("eot_text"),
             kl_split=anchored.get("kl_split") or None,
+            v11=anchored.get("v11") or None,
         )
     return SelfDistillEstimator(
         group,

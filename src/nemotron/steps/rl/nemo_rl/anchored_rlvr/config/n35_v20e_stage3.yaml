@@ -1,0 +1,45 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v20e Stage B (11-24; user: "can't we do stage b on v1 stage a checkpoint both voice and reasoning optimised?"):
+# one RL stage from Stage A v1 (native voice SFT, per-token loss, step_132) that optimises voice AND reasoning.
+# Rows rsd/v20/rows/v20e_rl.jsonl = v20d rows + more reasoning / IFEval replay:
+# - whole τ² calls (AReaL voice + normal plays): success, voice plays + the Stage B v1 speed bonus (w_voice / voice_beta,
+#   the setting that gave v1 s20: 1.81 s, τ² 65.4);
+# - single steps across ~330 business domains (v20c rows): correctness, voice turn-first steps + a speed term against
+#   the step's OWN anchored budget clamp(trace × (1 − 0.5 g), 16, 1024) (w_voice_s2);
+# - reasoning / IFEval replay (our USP): correctness + w_reason × g × min(1, L_off / L), correct answers only, so
+#   thinking is pushed toward the row's own short-form anchor only where that short form already solves it.
+# 80 steps (reasoning needs more steps than voice), checkpoints every 10, evals at 20 / 40 / 60 / 80.
+
+defaults: n35_v20d_stage3.yaml
+
+anchored:
+  init_adapter: ${oc.env:S3_INIT_ADAPTER,/mnt/lustre-shared/rapaul/rsd/v11/nemo_rl/v20a_native_nemotron/checkpoints/step_132/policy/weights/model}
+  stage3:
+    w_voice: ${oc.decode:${oc.env:V20B_W_VOICE,0.5}}
+    voice_beta: ${oc.decode:${oc.env:V20B_VOICE_BETA,0.5}}
+    w_voice_s2: ${oc.decode:${oc.env:V20D_W_STEP,0.5}}
+    w_reason: ${oc.decode:${oc.env:V20E_W_REASON,0.5}}
+
+grpo:
+  max_num_steps: ${oc.decode:${oc.env:V20E_STEPS,80}}
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v20/rows/v20e_rl.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v20e-stage3}

@@ -1,0 +1,78 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v20 Stage B (11-24): voice RL on whole τ² conversations (plugin/stage3.py), from the v20 Stage A adapter
+# (S3_INIT_ADAPTER). Rows (rsd/v20/rows/v20b_rl.jsonl): every AReaL-τ² task twice — a voice play (voice line on the
+# system prompt, lead-ins kept in the history) and a normal play — plus v17.3 Stage 2 single steps riding along
+# (half get the voice line by id hash). Rewards: task success for every play; a successful voice conversation also
+# gains w_voice × its mean turn speed score (thinking + first spoken message within voice_budget tokens; 0 for a silent
+# tool call, a done-claim or a repeated line), and its turn-first calls voice_beta × their score's z within the task.
+# Normal plays: success only. KL to the Stage A init, split 0.01 / 0.03. EVA held out; τ² test never trained on.
+
+defaults: n35_v8_stage3.yaml
+
+anchored:
+  stage: 3
+  init_adapter: ${oc.env:S3_INIT_ADAPTER,/mnt/lustre-shared/rapaul/rsd/v11/nemo_rl/v20a_eff_nemotron/checkpoints/step_140/policy/weights/model}
+  kl_split: {default: 0.01, tool: 0.03}
+  v11:
+    pre_tool:  # used here only for the voice line text and the Stage 2 rows' voice share / turn-first flags
+      share: 0.5
+      natural: true
+      neutral: true
+      no_claims: true
+      max_words: 20
+      text: "Voice mode: your words are spoken to the caller. Keep every reply to one or two short spoken sentences (at most 40 words); never read out long lists. When you need a tool, first say one short sentence, specific to the caller's request, about what you are doing, then make the call in the same turn. Say it only before the first tool call of your turn, never repeat an earlier line, and stay silent between further calls."
+  stage3:
+    max_calls: 30
+    calls_per_episode: 4
+    straggler_cut: 0.9
+    worker_timeout: 300
+    kl_to_init: true
+    w_eff: 0.0               # no token-length terms: normal plays are rewarded on success only
+    w_fail: 0.0
+    cost_lambda: 0.0
+    call_beta: 0.0
+    decorrelate_length: 0.0
+    call_pen: 0.0
+    nothink_p: 0.0
+    w_voice: ${oc.decode:${oc.env:V20B_W_VOICE,0.5}}
+    voice_beta: ${oc.decode:${oc.env:V20B_VOICE_BETA,0.5}}
+    voice_budget: 48          # tokens: ~0.26 s on plain serving → first words ≈ 0.6 s airline, ≈ 0.95 s ITSM / HR
+    voice_min_words: 3
+    voice_first_picks: 2      # of the 4 sampled calls of a voice conversation, 2 are its turn-first calls
+    unknown_tool_fail: false  # v22: true = a call to a tool outside the agent's list fails the conversation (gateway-like)
+    voice_think_pen: 0.0      # v23.3.2: first-words thinking penalty on voice turn-first calls of successful conversations (0 = off)
+    voice_think_free: 60      # thinking tokens before the first words that cost nothing (target 30-60 for a simple reply)
+    voice_think_cap: 256      # the full penalty from this many thinking tokens
+
+grpo:
+  num_prompts_per_step: 32
+  num_generations_per_prompt: 8
+  max_num_steps: ${oc.decode:${oc.env:V20B_STEPS,40}}
+
+policy:
+  generation:
+    max_new_tokens: 4096     # normal plays keep native-length thinking (2,048 cut long native calls)
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v20/rows/v20b_rl.jsonl}
+
+checkpointing:
+  save_period: 10
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v20b-stage3}

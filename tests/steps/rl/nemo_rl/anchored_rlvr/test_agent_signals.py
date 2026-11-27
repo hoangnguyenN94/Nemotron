@@ -171,6 +171,14 @@ def test_tool_speed_zero_removes_the_length_reward_on_agent_turns_only() -> None
     assert half_s == pytest.approx([x * (0.5 if t else 1.0) for x, t in zip(base_s, tool)])
 
 
+def test_msg_gate_floor_raises_only_message_gates_and_is_opt_in() -> None:
+    """``msg_gate_floor``: message steps' gate becomes at least the floor; other rows and an unset floor are unchanged."""
+    g, is_msg = [0.0, 0.2, 0.9, 0.0], [True, True, True, False]
+    assert adv.msg_gate_floor(g, is_msg, 0.5) == [0.5, 0.5, 0.9, 0.0]
+    assert adv.msg_gate_floor(g, is_msg, None) == g
+    assert "msg_gate_floor" in adv.AGENT_SIGNAL_KEYS
+
+
 def test_unknown_signal_is_rejected() -> None:
     with pytest.raises(ValueError, match="grounded"):
         adv.agent_signal_rewards(["toolcall:{}"], [""], [0], [0.0], [1.0], {"grounded": True})
@@ -220,3 +228,26 @@ def test_estimator_reads_think_and_reply_from_message_logs() -> None:
 def test_estimator_without_signals_is_unchanged() -> None:
     est = adv.GatedGDPOEstimator(G)
     assert est.agent_signals == {}
+
+
+def test_capped_msg_rollouts_take_no_negative_advantage() -> None:
+    from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.advantage import capped_msg_rollouts, clamp_nonneg
+
+    rows = capped_msg_rollouts([True, True, True, False], [True, True, False, True], [192, 6144, 50, 100], 192)
+    assert rows == [True, False, False, False]  # a natural thinking-cap hit (6144) is not the exploration cap
+    assert capped_msg_rollouts([True], [True], [10], None) == [False]  # off by default
+    adv = torch.tensor([-1.0, -1.0, 0.5, -0.2])
+    assert clamp_nonneg(adv, [True, False, True, False]).tolist() == [0.0, -1.0, 0.5, -0.2]
+
+
+def test_nonmsg_tool_speed_zero_keeps_the_length_reward_on_message_steps_only() -> None:
+    """v8.2 ``nonmsg_tool_speed: 0``: tool-call steps lose the length reward, message steps and other rows keep it."""
+    from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.kl_split import is_message_label
+
+    b = synthetic(0)
+    base_c, base_s = ours(b, SIGNALS)
+    c, s = ours(b, {**SIGNALS, "nonmsg_tool_speed": 0.0})
+    tool = [lab.startswith("toolcall:") and not is_message_label(lab) for lab in b["label"]]
+    assert c == base_c
+    assert all(x == 0.0 for x, t in zip(s, tool) if t)
+    assert [x for x, t in zip(s, tool) if not t] == [x for x, t in zip(base_s, tool) if not t]

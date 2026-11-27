@@ -1,0 +1,47 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v15 Stage 2 (11-22, opt-in; delete to revert): after the v15 seed (n35_v15_seed), the v13 Stage 2 reward (thinking
+# budgets by difficulty on agent steps, the Stage 2 length term on reasoning rows, correctness first) keeps the seeded
+# behaviours while it shortens thinking. Generic by default, voice as a flavour:
+# - spoken / text replies: budget inside the correctness bonus, paid only when >= 75% of the reference facts are kept;
+#   60 words on plain rows, 40 on voice-mode rows (rows whose system prompt carries the voice note);
+# - speak-before-tools (natural, v15 seed v2): on voice-mode rows a short lead-in before the FIRST correct call of a turn
+#   is rewarded unless it echoes an earlier line; chained calls and plain rows are rewarded for no text before the call;
+# - a call repeated from an earlier turn (not the expected action) scores 0;
+# - at most 80 steps, checkpoints every 10, gates every 20 (keep the last checkpoint without regression).
+
+defaults: n35_v13_stage2.yaml
+
+anchored:
+  v11:
+    budget: {tool: [20, 160], msg: [60, 400], g_tighten: 0.5, alpha: 1.0, min_think: 4, lam: 0.5}
+    reply_len: {bonus: true, words: 60, words_voice: 40, cover: 0.75, lam: 0.5}
+    dup_call: true
+    pre_tool:
+      share: 0.5
+      w: 0.5
+      max_words: 20
+      natural: true   # lead-in only before the first call of a turn, never an echo of an earlier line; chained calls silent
+      text: "Voice mode: your words are spoken to the caller. Keep every reply to one or two short spoken sentences (at most 40 words); never read out long lists. When you need a tool, first say one short sentence, specific to the caller's request, about what you are doing, then make the call in the same turn. Say it only before the first tool call of your turn, never repeat an earlier line, and stay silent between further calls."
+
+grpo:
+  max_num_steps: 80
+
+checkpointing:
+  save_period: 10
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v15-stage2}

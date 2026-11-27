@@ -1,0 +1,46 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v17.3 RL (11-23, opt-in; delete to revert): the v17.2 RL with voice rows from many business domains. v17.2 learned to
+# speak first and think briefly only near its training domains (EVA airline first words 2.78 -> 1.48 s, lead-ins
+# 23 -> 61%), not on unseen ones (EVA ITSM lead-ins stayed ~17%). Rows stage2_v173.jsonl = the v17 rows + 6,000
+# turn-first steps from NeMo Gym's Conversational-Tool-Use-Pivot-v1 over 328 business domains (scratchpad
+# v173/mk_v173_prompts.py; τ²/EVA-like domains and tools excluded, so EVA stays unseen), each twice plus 2 voice /
+# 1 plain extra copies of every tool-call step (v173/mk_v173_rl_rows.py). 15 steps, checkpoints every 5.
+# Budgets: voice_first [4, 32] kept (first-step tool calls: line, then call); voice_first_msg dropped (null -> the msg
+# range): v17.2's short-thinking target on first-step replies leaked into plain-mode first replies (IFEval s20 83.0 vs
+# 89.3; the 62 lost prompts thought 6 tokens vs v16's 1,003), and voice replies already land ~1.8 s p50.
+# Goal (plain serving, no MTP / caching / quantisation): first spoken words p50 <= 2.0 s on all EVA domains at native
+# accuracy (τ² >= 66.4, six >= 85, IFEval >= 88).
+
+defaults: n35_v172_rl.yaml
+
+anchored:
+  v11:
+    budget:
+      voice_first_msg: null
+
+grpo:
+  max_num_steps: ${oc.env:V16_RL_STEPS,15}
+
+checkpointing:
+  save_period: 5
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v17/rows/stage2_v173.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v173-rl}

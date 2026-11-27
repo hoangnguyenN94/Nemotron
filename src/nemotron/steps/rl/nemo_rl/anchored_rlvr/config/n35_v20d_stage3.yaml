@@ -1,0 +1,44 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v20 merged Stage B (11-24; user: "whatever you are planning for v3 can't we have it in stage b itself"): one RL stage,
+# one reward. Rows rsd/v20/rows/v20d_rl.jsonl (14,714):
+# - whole τ² calls (AReaL voice + normal plays): task success only — the accuracy guard (w_voice 0, voice_beta 0);
+# - single steps across ~330 business domains (v20c rows: voice copies with g + trace, plain copies) + reasoning /
+#   IFEval replay: correctness, and on voice turn-first steps a speed term against the step's OWN anchored budget
+#   (clamp(trace × (1 − 0.5 g), 16, 1024): tight only where a short thought already solves the step).
+# Init: Stage B v1 s20 (best balanced: 1.75 s, voice TC 52.4, τ² 65.4, six 88.0) unless S3_INIT_ADAPTER says otherwise.
+
+defaults: n35_v20b_stage3.yaml
+
+anchored:
+  init_adapter: ${oc.env:S3_INIT_ADAPTER,/mnt/lustre-shared/rapaul/rsd/v8/nemo_rl/stage3_v20b_native/checkpoints/step_20/policy/weights/model}
+  v11:
+    budget: {voice_anchor: true}   # the processor attaches trace_tokens to rows that carry a trace
+  stage3:
+    w_voice: 0.0
+    voice_beta: 0.0
+    w_voice_s2: ${oc.decode:${oc.env:V20D_W_STEP,0.5}}
+    voice_anchor: {lo: 16, hi: 1024, g_tighten: 0.5}
+
+grpo:
+  max_num_steps: ${oc.decode:${oc.env:V20D_STEPS,40}}
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v20/rows/v20d_rl.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v20d-stage3}

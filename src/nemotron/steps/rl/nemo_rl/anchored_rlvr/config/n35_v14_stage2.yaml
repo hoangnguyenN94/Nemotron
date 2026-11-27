@@ -1,0 +1,44 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v14 (11-22, opt-in; delete this file to revert): one Stage 2 from the v8 Stage 1 s300 adapter (as v13; user: start from
+# Stage 1, so no Stage 2 length pressure is inherited) toward a ~4 s voice turn WITHOUT regression (user: "regression is
+# what we need to avoid").
+# v13 lessons: thinking budgets work with thinking ON; s60 -> s120 lost GPQA -4.6 / IFEval -3.5 because reasoning rows
+# were shortened too; hard tool steps under length pressure started repeating calls (0.52 per failed tau2 task); the
+# spoken reply never shrank (0.2 additive term lost to fact coverage). Changes vs v13:
+# - reasoning rows: correctness only (budget.reason_speed 0): no length pressure on GPQA / IFEval / math;
+# - spoken reply: budget inside the correctness bonus, r = c * (1 + 0.5 s_think + 0.5 s_reply), s_reply =
+#   min(1, 35 / words), paid only when the reply keeps >= 75% of the reference facts (cover);
+# - dup_call: a tool call identical to one already made in the conversation (and not the expected action) scores 0;
+# - thinking budgets unchanged from v13 (a hard step is never budgeted below its own shortest correct thinking);
+# - checkpoints every 10 steps so the last non-regressed one can be picked.
+
+defaults: n35_v13_stage2.yaml
+
+anchored:
+  v11:
+    budget: {tool: [20, 160], msg: [60, 400], g_tighten: 0.5, alpha: 1.0, min_think: 4, lam: 0.5, reason_speed: 0.0}
+    reply_len: {bonus: true, words: 35, cover: 0.75, lam: 0.5}
+    dup_call: true
+
+grpo:
+  max_num_steps: 150
+
+checkpointing:
+  save_period: 10
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v14-stage2}

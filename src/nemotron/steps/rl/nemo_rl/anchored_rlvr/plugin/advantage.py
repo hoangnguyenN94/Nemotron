@@ -32,6 +32,8 @@ NeMo-RL is imported lazily, so this module imports without it.
 
 from __future__ import annotations
 
+import re
+
 from collections.abc import Sequence
 from typing import Any
 
@@ -94,13 +96,43 @@ def gate(reward: Sequence[float], on: Sequence[float], threshold: float = 1.0) -
     return [r if o >= threshold else 0.0 for r, o in zip(reward, on)]
 
 
+def msg_gate_floor(g: Sequence[float], is_msg: Sequence[bool], floor: float | None) -> list[float]:
+    """``agent_signals.msg_gate_floor``: raise the gate of message steps (the agent speaking) to at least ``floor``, so
+    every speaking step carries the length reward; other rows and an unset floor leave ``g`` unchanged."""
+    if floor is None:
+        return list(g)
+    return [max(x, float(floor)) if m else x for x, m in zip(g, is_msg)]
+
+
 def speed_rewards(correct: Sequence[float], gen_tokens: Sequence[int], l_off: Sequence[float]) -> list[float]:
     """``c * min(1, L_off / L)`` per rollout, ``L = 1 + generated tokens`` (end of turn included when generated)."""
     steps = [1.0 + n for n in gen_tokens]
     return gate([min(1.0, t / s) for t, s in zip(l_off, steps)], correct)
 
 
-AGENT_SIGNAL_KEYS = frozenset({"think_only", "partial", "msg_cover", "write_speed", "reply_speed", "msg_speed", "tool_speed"})
+AGENT_SIGNAL_KEYS = frozenset(
+    {"think_only", "partial", "msg_cover", "write_speed", "reply_speed", "msg_speed", "tool_speed", "msg_gate_floor",
+     "capped_msg_nonneg", "nonmsg_tool_speed"}
+)
+
+
+def capped_msg_rollouts(
+    is_msg: Sequence[bool], forced: Sequence[bool], think: Sequence[int], cap: int | None
+) -> list[bool]:
+    """``agent_signals.capped_msg_nonneg`` (v8.1, the think cap of ``anchored.think_cap_msg``): message rollouts whose
+    thinking was cut by that short cap (close forced, at most ``cap`` thinking tokens); none when unset."""
+    if not cap:
+        return [False] * len(is_msg)
+    return [bool(m and f and t <= int(cap)) for m, f, t in zip(is_msg, forced, think)]
+
+
+def clamp_nonneg(adv: torch.Tensor, rows: Sequence[bool]) -> torch.Tensor:
+    """``adv`` with negative values set to 0 on ``rows``: a capped (exploration) rollout can be rewarded when short
+    and correct, but a short and wrong one does not teach the policy to think longer (0 also leaves the update)."""
+    if not any(rows):
+        return adv
+    mask = torch.as_tensor(list(rows), dtype=torch.bool, device=adv.device)
+    return torch.where(mask & (adv < 0), torch.zeros_like(adv), adv)
 
 
 def agent_signal_rewards(
@@ -121,7 +153,8 @@ def agent_signal_rewards(
     - a message step with nothing checkable: no length reward (``reply_speed``: the full one);
     - other steps with ``partial``: ``correct`` = per-argument ``partial_credit``, length reward only on a full match;
     - ``write_speed`` / ``msg_speed`` scale the length reward on state-changing / message steps (0 keeps their thinking);
-    - ``tool_speed`` scales it on every next-action step (0: no length reward on agent turns, so a model whose training
+    - ``tool_speed`` scales it on every next-action step (``nonmsg_tool_speed``, v8.2: only the non-message ones) (0: no
+      length reward on agent turns, so a model whose training
       actions score the same without thinking is not pushed to drop the planning that multi-turn tasks need).
 
     ``grounded`` (needs the conversation) is not ported."""
@@ -160,7 +193,214 @@ def agent_signal_rewards(
         if is_msg:
             speed_w[i] *= sig.get("msg_speed", 1.0)
         speed_w[i] *= sig.get("tool_speed", 1.0)
+        if not is_msg:  # v8.2: length reward on tool-call (non-message) steps only; message steps keep tool_speed
+            speed_w[i] *= sig.get("nonmsg_tool_speed", 1.0)
     return correct, speed_ok, speed_w, steps
+
+
+V11_KEYS = frozenset({"nothink", "reply_len", "pre_tool", "budget", "dup_call", "empty_penalty"})
+
+
+def think_budget(g: float, lo: float, hi: float, alpha: float = 1.0) -> float:
+    """v13: the thinking budget of a step from its no-think solve rate g: ``lo`` when the step is solved without
+    thinking (g = 1), rising to ``hi`` (the Stage 2 level) when it is not (g = 0)."""
+    g = min(1.0, max(0.0, float(g)))
+    return float(lo) + (float(hi) - float(lo)) * (1.0 - g) ** float(alpha)
+
+
+def budget_scores(
+    think: Sequence[int], is_agent: Sequence[bool], is_msg: Sequence[bool], g: Sequence[float],
+    speed: Sequence[float], speed_ok: Sequence[float], cfg: dict[str, Any],
+    trace: Sequence[float | None] | None = None, voice_first: Sequence[bool] | None = None,
+    voice_first_msg: Sequence[bool] | None = None,
+) -> tuple[list[float], list[float]]:
+    """v13 length score s per rollout (and the budget used; 0 for reasoning rows).
+
+    Agent rows keep thinking ON: a reply with fewer than ``min_think`` thinking tokens (the thinking skipped) scores 0,
+    otherwise ``speed_ok * min(1, budget / think)`` with the budget from ``think_budget`` (``msg`` or ``tool`` range).
+    Reasoning rows keep the Stage 2 term ``g * min(1, L_off / L)`` (already in ``speed``), scaled by ``reason_speed``
+    (v14: 0 = correctness only, so reasoning answers are never pushed shorter).
+
+    v16: ``reason_exempt_trace`` (tokens): a reasoning row whose own shortest correct thinking is at least this long is
+    scored on correctness only (s = 0), so problems that need long thinking are never pushed shorter.
+
+    v17.2: ``voice_first_msg`` (cfg [lo, hi]): a reply (no tool call expected) on the first step of a caller turn in voice
+    mode gets its own budget, so the first spoken words of a turn come fast whether the turn starts with a call or a
+    reply (``voice_first`` covers only calls)."""
+    s, used = [], []
+    min_think = int(cfg.get("min_think", 4))
+    exempt = cfg.get("reason_exempt_trace")
+    for i in range(len(think)):
+        if not is_agent[i]:
+            tr = trace[i] if trace is not None else None
+            if exempt and tr and float(tr) >= float(exempt):
+                s.append(0.0); used.append(0.0)
+                continue
+            s.append(float(cfg.get("reason_speed", 1.0)) * float(g[i]) * float(speed[i])); used.append(0.0)
+            continue
+        lo, hi = cfg["msg"] if is_msg[i] else cfg["tool"]
+        if voice_first is not None and voice_first[i] and cfg.get("voice_first"):
+            lo, hi = cfg["voice_first"]  # v16 RL: the first step of a caller turn in voice mode thinks briefly
+        if voice_first_msg is not None and voice_first_msg[i] and cfg.get("voice_first_msg"):
+            lo, hi = cfg["voice_first_msg"]  # v17.2: first-step replies in voice mode think briefly too
+        tr = trace[i] if trace is not None else None
+        if tr:  # v13 revised: the step's own shortest correct thinking, tightened where it is solved without thinking
+            b = min(float(hi), max(float(lo), float(tr) * (1.0 - float(cfg.get("g_tighten", 0.5)) * float(g[i]))))
+        else:
+            b = think_budget(g[i], lo, hi, float(cfg.get("alpha", 1.0)))
+        used.append(b)
+        s.append(0.0 if think[i] < min_think else float(speed_ok[i]) * min(1.0, b / max(1.0, float(think[i]))))
+    return s, used
+
+
+def nothink_flags(message_logs: Sequence[list[dict[str, Any]]], close_id: int) -> tuple[list[bool], list[bool]]:
+    """(forced, free) no-think per rollout (v11): the first generated token is the think close, with behaviour
+    log-prob exactly 0 (appended by the vLLM worker) or sampled by the policy itself."""
+    forced, free = [], []
+    for m in message_logs:
+        first = m[assistant_index(m)]
+        ids = _ids(first)
+        lp = first.get("generation_logprobs")
+        at0 = bool(ids) and ids[0] == close_id
+        zero = at0 and lp is not None and len(lp) > 0 and float(lp[0]) == 0.0
+        forced.append(bool(zero))
+        free.append(bool(at0 and not zero))
+    return forced, free
+
+
+def words(text: str) -> int:
+    return len(str(text or "").split())
+
+
+def preamble(reply: str) -> str | None:
+    """Text before the first tool call of a reply ("" when the call comes first), or None when there is no call."""
+    i = str(reply or "").find("<tool_call>")
+    if i < 0:
+        i = str(reply or "").find("<|tool_call>")
+    return None if i < 0 else reply[:i].strip()
+
+
+def nothink_speed_constraint(
+    speed: Sequence[float], correct: Sequence[float], nothink: Sequence[bool], group: int, margin: float | None
+) -> list[float]:
+    """v11 (AdaptThink-style constraint, ``nothink.margin``): in each group, no-think rollouts keep their length reward
+    only when their mean correctness is within ``margin`` of the group's thinking rollouts; otherwise it is 0, so
+    skipping the thinking is never paid for where it costs accuracy. Groups without both kinds are left alone."""
+    if margin is None:
+        return list(speed)
+    out = list(speed)
+    for g0 in range(0, len(out), group):
+        idx = range(g0, min(g0 + group, len(out)))
+        nt = [i for i in idx if nothink[i]]
+        th = [i for i in idx if not nothink[i]]
+        if not nt or not th:
+            continue
+        acc_nt = sum(correct[i] for i in nt) / len(nt)
+        acc_th = sum(correct[i] for i in th) / len(th)
+        if acc_nt < acc_th - float(margin):
+            for i in nt:
+                out[i] = 0.0
+    return out
+
+
+def nothink_safe_groups(
+    correct: Sequence[float], nothink: Sequence[bool], g: Sequence[float], group: int, margin: float,
+    g_safe: float = 0.75, min_each: int = 2,
+) -> list[bool]:
+    """v11d: per rollout, whether skipping the thinking is safe for its prompt. Measured live in the group (no-think
+    accuracy >= thinking accuracy - ``margin``) when it holds at least ``min_each`` of each kind, else the harvest's
+    no-think solve rate ``g >= g_safe``."""
+    out = []
+    for g0 in range(0, len(correct), group):
+        idx = list(range(g0, min(g0 + group, len(correct))))
+        nt = [i for i in idx if nothink[i]]
+        th = [i for i in idx if not nothink[i]]
+        if len(nt) >= min_each and len(th) >= min_each:
+            safe = sum(correct[i] for i in nt) / len(nt) >= sum(correct[i] for i in th) / len(th) - margin
+        else:
+            safe = float(g[g0]) >= g_safe
+        out += [safe] * len(idx)
+    return out
+
+
+def correctness_first_rewards(
+    correct: Sequence[float], nothink: Sequence[bool], safe: Sequence[bool], speed: Sequence[float],
+    g: Sequence[float], lam: float, extras: Sequence[Sequence[float]] = (), extra_w: Sequence[float] = (),
+    wrong_skip: float = 0.0,
+) -> list[float]:
+    """v11d: ``r = c * (1 + lam * s) + sum_k w_k * e_k`` with every extra term already 0 for a wrong answer, so a wrong
+    answer always scores 0 and only correct answers are ranked by the bonuses. ``s`` = 1 for a no-think answer where
+    skipping is safe, 0 where it is not, ``g * speed`` (the Stage 2 length term toward L_off) for a thinking answer."""
+    out = []
+    for i, c in enumerate(correct):
+        s = (1.0 if safe[i] else 0.0) if nothink[i] else float(g[i]) * float(speed[i])
+        r = float(c) * (1.0 + lam * s)
+        if nothink[i] and float(c) <= 0.0:  # v11g: a wrong skip scores below a wrong thinking answer
+            r -= float(wrong_skip)
+        for e, w in zip(extras, extra_w):
+            r += float(w) * float(e[i])
+        out.append(r)
+    return out
+
+
+def reply_len_rewards(replies: Sequence[str], is_msg: Sequence[bool], ok: Sequence[float],
+                      target: int | Sequence[int]) -> list[float]:
+    """v11 reply-length reward on message steps (the agent speaking): ``ok * min(1, target / words)``, 0 elsewhere
+    (constant within a non-message group, so it adds nothing there). v15: ``target`` may be per rollout (voice-mode
+    rows a tighter spoken budget than plain text rows)."""
+    ts = [int(target)] * len(replies) if isinstance(target, (int, float)) else [int(x) for x in target]
+    return [float(o) * min(1.0, t_ / max(1, words(r))) if m else 0.0 for r, m, o, t_ in zip(replies, is_msg, ok, ts)]
+
+
+def _content_words(s: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", str(s or "").lower()) if len(w) >= 4}
+
+
+def echoes(line: str, earlier: Sequence[str] | None, overlap: float = 0.6) -> bool:
+    """v15: whether a spoken line closely repeats one of the agent's earlier lines (share of its content words)."""
+    cw = _content_words(line)
+    return bool(cw) and any(len(cw & _content_words(e)) / len(cw) > overlap for e in earlier or [])
+
+
+DONE_CLAIM = re.compile(
+    r"\b(i've|i have|has been|have been|is now|are now|successfully|all set|is done|is complete|completed|updated|"
+    r"cancell?ed|booked|processed|issued|refunded|scheduled)\b", re.I)
+
+
+def pre_tool_rewards(
+    replies: Sequence[str], is_call: Sequence[bool], want: Sequence[bool | None], ok: Sequence[float], max_words: int,
+    first: Sequence[bool | None] | None = None, earlier: Sequence[Sequence[str] | None] | None = None,
+    neutral: bool = False, no_claims: bool = False,
+) -> list[float]:
+    """v11 speak-before-tools reward on function-call steps whose row carries the flag: with the instruction, one short
+    lead-in (1..max_words words) before the call; without it, no text before the call (APIs such as τ²'s reject a
+    message with both). Paid only when the action is right (``ok``); 0 on other rows.
+
+    v15 (natural lead-ins, when ``first`` is given): with the instruction, the lead-in belongs only before the FIRST
+    call of a turn (the step right after the caller spoke) and must not echo an earlier line of the agent (``earlier``);
+    a chained call (after a tool result) is rewarded for staying silent.
+
+    v16 ``neutral``: silence where no lead-in belongs (chained voice calls, plain calls) scores 0 and talking there -1,
+    so the only positive term is the lead-in on a first call (v15.1 paid silence on the many chained / plain calls and
+    the shared policy learned to stay silent everywhere: first-call lead-ins fell 42% -> 22.5%).
+    v16 ``no_claims``: a lead-in that claims an action is already done ("I've updated…") earns nothing."""
+    out = []
+    for i, (r, c, w, o) in enumerate(zip(replies, is_call, want, ok)):
+        if not c or w is None:
+            out.append(0.0)
+            continue
+        pre = preamble(r)
+        lead = bool(w) and (first is None or first[i] is not False)
+        if lead:
+            good = pre is not None and 1 <= words(pre) <= max_words and not echoes(pre, (earlier or [None] * len(replies))[i])
+            if good and no_claims and DONE_CLAIM.search(pre):
+                good = False
+            out.append(float(o) * float(good))
+        elif neutral:
+            out.append(-float(o) if (pre is not None and pre != "") else 0.0)
+        else:
+            out.append(float(o) * float(pre is not None and pre == ""))
+    return out
 
 
 def signal_speed_rewards(
@@ -332,6 +572,9 @@ class _AnchoredEstimator:
         kl_scale = getattr(self, "kl_scale", None)
         if kl_scale is not None:  # split KL: per-rollout factor on the KL term (plugin/kl_split.SplitKLLossFn)
             train_data["kl_scale"] = kl_scale.to(device=train_data["sample_mask"].device)
+        nt_forced = getattr(self, "nt_forced", None)
+        if nt_forced is not None:  # v11: forced no-think rollouts (kl_split.nothink_is_fix reweights their close)
+            train_data["nt_forced"] = nt_forced.to(device=train_data["sample_mask"].device)
         if self.keep is None:
             return
         mask = train_data["sample_mask"]
@@ -348,8 +591,11 @@ class GatedGDPOEstimator(_AnchoredEstimator):
     def __init__(self, group: int, w_correct: float = 1.0, w_speed: float = 1.0, eps: float = EPS,
                  close_id: int | None = None, agent_signals: dict[str, Any] | None = None,
                  close_text: str | None = None, eot_text: str | None = None,
-                 kl_split: dict[str, Any] | None = None):  # fmt: skip
+                 kl_split: dict[str, Any] | None = None, v11: dict[str, Any] | None = None):  # fmt: skip
         super().__init__(group, eps)
+        self.v11 = dict(v11 or {})
+        if set(self.v11) - V11_KEYS:
+            raise ValueError(f"anchored.v11: unsupported keys {sorted(set(self.v11) - V11_KEYS)}")
         self.w_correct, self.w_speed, self.close_id = w_correct, w_speed, close_id
         self.kl_split = dict(kl_split or {})
         self.kl_scale: torch.Tensor | None = None
@@ -379,14 +625,36 @@ class GatedGDPOEstimator(_AnchoredEstimator):
                 [i.get("label") for i in info], replies, think, correct, steps, self.agent_signals
             )
             speed = signal_speed_rewards(steps, l_off, speed_ok, speed_w)
-            adv = signal_gdpo_advantages(correct, speed, g, self.group, self.w_correct, self.w_speed, self.eps)
+            from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.kl_split import is_message_label
+
+            msg = [is_message_label(i.get("label")) for i in info]
+            g = msg_gate_floor(g, msg, self.agent_signals.get("msg_gate_floor"))
+            if self.v11:
+                adv, v11_metrics = self._v11_advantages(logs, info, replies, correct, speed, speed_ok, g, msg)
+            else:
+                adv = signal_gdpo_advantages(correct, speed, g, self.group, self.w_correct, self.w_speed, self.eps)
+                v11_metrics = {}
+            forced = [close_counts(m, self.close_id)[1] for m in logs]
+            capped = capped_msg_rollouts(msg, forced, think, self.agent_signals.get("capped_msg_nonneg"))
+            adv = clamp_nonneg(adv, capped)
             tool = [str(i.get("label") or "").startswith("toolcall:") for i in info]
             k = max(1, sum(tool))
             extra = {
                 "anchored/tool_share": sum(tool) / n,
                 "anchored/tool_acc": sum(c for c, t in zip(correct, tool) if t) / k,
                 "anchored/tool_think_tokens": sum(x for x, t in zip(think, tool) if t) / k,
+                "anchored/msg_think_tokens": sum(x for x, t in zip(think, msg) if t) / max(1, sum(msg)),
+                "anchored/msg_share": sum(msg) / n,
+                "anchored/msg_acc": sum(c for c, t in zip(correct, msg) if t) / max(1, sum(msg)),
             }
+            # v8.1: share of message rollouts whose thinking hit a cap, and their accuracy vs the uncapped ones
+            extra["anchored/msg_forced"] = sum(f for f, t in zip(forced, msg) if t) / max(1, sum(msg))
+            short = [m and f for m, f in zip(msg, forced)]
+            full = [m and not f for m, f in zip(msg, forced)]
+            extra["anchored/msg_acc_capped"] = sum(c for c, t in zip(correct, short) if t) / max(1, sum(short))
+            extra["anchored/msg_acc_uncapped"] = sum(c for c, t in zip(correct, full) if t) / max(1, sum(full))
+            extra["anchored/msg_clamped"] = sum(capped) / n
+            extra.update(v11_metrics)
         else:
             speed = speed_rewards(correct, gen_tokens, l_off)
             adv = gated_gdpo_advantages(correct, gen_tokens, l_off, g, self.group, self.w_correct, self.w_speed, self.eps)
@@ -410,6 +678,219 @@ class GatedGDPOEstimator(_AnchoredEstimator):
             metrics["anchored/forced"] = sum(forced for _, forced in counts) / n
         self._metrics(metrics)
         return self._expand(adv, mask)
+
+
+def _v11_advantages_impl(self, logs, info, replies, correct, speed, speed_ok, g, msg):
+    """v11: GDPO over correctness, the g-gated length reward, the reply-length reward (message steps) and the
+    speak-before-tools reward (function-call steps); forced no-think rollouts optionally take no negative advantage."""
+    v = self.v11
+    n = max(1, len(correct))
+    call = [str(i.get("label") or "").startswith("toolcall:") and not m for i, m in zip(info, msg)]
+    if v.get("budget"):
+        return _v13_advantages(self, logs, info, replies, correct, speed, speed_ok, g, msg)
+    forced, free = nothink_flags(logs, self.close_id)
+    nt_all = [f or e for f, e in zip(forced, free)]
+    ntc = v.get("nothink") or {}
+    if ntc.get("reward") == "lexi":
+        return _v11d_advantages(self, logs, info, replies, correct, speed, speed_ok, g, msg, forced, free, nt_all)
+    speed0 = list(speed)
+    speed = nothink_speed_constraint(speed, correct, nt_all, self.group, (v.get("nothink") or {}).get("margin"))
+    blocked = sum(1 for a, b, x in zip(speed0, speed, nt_all) if x and a > 0 and b == 0)
+    rewards = {"correct": list(correct), "speed": list(speed)}
+    weights = {"correct": self.w_correct, "speed": self.w_speed}
+    if v.get("reply_len"):
+        rewards["reply"] = reply_len_rewards(replies, msg, speed_ok, int(v["reply_len"].get("words", 40)))
+        weights["reply"] = float(v["reply_len"].get("w", 0.5))
+    if v.get("pre_tool"):
+        want = [i.get("pre_tool") for i in info]
+        rewards["pre"] = pre_tool_rewards(replies, call, want, speed_ok, int(v["pre_tool"].get("max_words", 30)))
+        weights["pre"] = float(v["pre_tool"].get("w", 0.5))
+    adv = batch_normalized(gdpo_sums(rewards, weights, self.group, self.eps, {"speed": list(g)}), self.eps)
+    self.nt_forced = torch.tensor([float(f) for f in forced], dtype=torch.float32)
+    neg_forced = sum(f and a < 0 for f, a in zip(forced, adv.tolist()))
+    if (v.get("nothink") or {}).get("nonneg", True):
+        adv = clamp_nonneg(adv, forced)
+    agent = [str(i.get("label") or "").startswith("toolcall:") for i in info]
+
+    def rate(xs, sel):
+        k = sum(sel)
+        return sum(x for x, s in zip(xs, sel) if s) / k if k else 0.0
+
+    unforced = [not f for f in forced]
+    m = {
+        "anchored/nt_forced_share": sum(forced) / n,
+        "anchored/nt_speed_blocked": blocked / max(1, sum(nt_all)),
+        "anchored/nt_free_agent": rate(free, [a and u for a, u in zip(agent, unforced)]),
+        "anchored/nt_free_reason": rate(free, [not a and u for a, u in zip(agent, unforced)]),
+        "anchored/nt_acc_forced": rate(correct, forced),
+        "anchored/nt_acc_free": rate(correct, free),
+        "anchored/nt_acc_think": rate(correct, [not f and not e for f, e in zip(forced, free)]),
+        "anchored/nt_forced_negative": neg_forced / n,
+        "anchored/msg_reply_words": rate([words(r) for r in replies], msg),
+    }
+    if "pre" in rewards:
+        want = [i.get("pre_tool") for i in info]
+        m["anchored/pre_ok_instr"] = rate([r > 0 for r in rewards["pre"]], [c and w is True and o >= 1 for c, w, o in zip(call, want, speed_ok)])
+        m["anchored/pre_ok_plain"] = rate([r > 0 for r in rewards["pre"]], [c and w is False and o >= 1 for c, w, o in zip(call, want, speed_ok)])
+        m["anchored/pre_any_text_plain"] = rate([bool(preamble(r)) for r in replies], [c and w is False for c, w in zip(call, want)])
+    return adv, m
+
+
+def _v13_advantages(self, logs, info, replies, correct, speed, speed_ok, g, msg):
+    """v13: thinking stays ON; a correct answer earns ``1 + lam * s`` where s rewards fitting the step's thinking budget
+    (tight when the step is solved without thinking, the Stage 2 level when it is not); a wrong answer scores 0, so it
+    always ranks below every correct one. Plus the reply-length term on message steps (also 0 when wrong)."""
+    v = self.v11
+    bc = v["budget"]
+    n = max(1, len(correct))
+    think = [think_tokens(m, self.close_id) for m in logs]
+    agent = [str(i.get("label") or "").startswith("toolcall:") for i in info]
+    trace = [i.get("trace_tokens") for i in info]
+    call = [a and not m for a, m in zip(agent, msg)]
+    dup = [False] * len(correct)
+    if v.get("dup_call"):  # v14: a call repeated from an earlier turn (not the expected action) scores 0
+        from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.toolcall import duplicate_call
+
+        dup = [bool(c) and duplicate_call(i.get("label"), x, i.get("prior_calls")) for c, i, x in zip(call, info, replies)]
+        correct = [0.0 if d else c for c, d in zip(correct, dup)]
+        speed_ok = [0.0 if d else o for o, d in zip(speed_ok, dup)]
+    pt_cfg = v.get("pre_tool") or {}
+    vfirst = [bool(c) and i.get("pre_tool") is True and i.get("first_call") is True for c, i in zip(call, info)]
+    vfirst_msg = [bool(a) and bool(m) and i.get("pre_tool") is True and i.get("first_call") is True
+                  for a, m, i in zip(agent, msg, info)]  # v17.2: first-step replies in voice mode
+    s, used = budget_scores(think, agent, msg, g, speed, speed_ok, bc, trace, vfirst, vfirst_msg)
+    lam = float(bc.get("lam", 0.5))
+    named = {}
+    rl = v.get("reply_len") or {}
+    if rl.get("bonus"):  # v14: the reply budget sits inside the correctness bonus, paid only if the facts are kept
+        cover = float(rl.get("cover", 0.75))
+        ok = [float(c >= cover) for c in correct]
+        target = [int(rl.get("words_voice", rl.get("words", 35))) if i.get("pre_tool") else int(rl.get("words", 35))
+                  for i in info]  # v15: voice-mode rows (instruction in the prompt) get their own spoken budget
+        named["reply"] = reply_len_rewards(replies, msg, ok, target)
+        lr = float(rl.get("lam", 0.5))
+        r = [float(c) * (1.0 + lam * x + lr * y) for c, x, y in zip(correct, s, named["reply"])]
+    else:
+        r = [float(c) * (1.0 + lam * x) for c, x in zip(correct, s)]
+        if rl:
+            named["reply"] = reply_len_rewards(replies, msg, speed_ok, int(rl.get("words", 60)))
+            w = float(rl.get("w", 0.2))
+            r = [a + w * b for a, b in zip(r, named["reply"])]
+    if v.get("pre_tool"):  # speak-before-tools on instructed rows; no text before calls elsewhere (0 when wrong)
+        want = [i.get("pre_tool") for i in info]
+        nat = bool(v["pre_tool"].get("natural"))  # v15: lead-in only on the first call of a turn, never an echo
+        named["pre"] = pre_tool_rewards(replies, call, want, speed_ok, int(v["pre_tool"].get("max_words", 30)),
+                                        [i.get("first_call") for i in info] if nat else None,
+                                        [i.get("earlier_lines") for i in info] if nat else None,
+                                        neutral=bool(pt_cfg.get("neutral")), no_claims=bool(pt_cfg.get("no_claims")))
+        w = float(v["pre_tool"].get("w", 0.3))
+        r = [a + w * b for a, b in zip(r, named["pre"])]
+    empty = [a and not (x or "").strip() for a, x in zip(agent, replies)]  # closed the thinking, then said and did nothing
+    if v.get("empty_penalty"):  # v16 RL: an empty agent reply ranks below every other outcome
+        r = [-float(v["empty_penalty"]) if e else x for x, e in zip(r, empty)]
+    adv = batch_normalized(group_normalized(r, self.group, self.eps).float(), self.eps)
+    self.nt_forced = None
+    tool = [a and not m for a, m in zip(agent, msg)]
+
+    def rate(xs, sel):
+        k = sum(sel)
+        return sum(x for x, s_ in zip(xs, sel) if s_) / k if k else 0.0
+
+    within = [t <= b for t, b in zip(think, used)]
+    skipped = [t < int(bc.get("min_think", 4)) for t in think]
+    m = {
+        "anchored/b13_budget_tool": rate(used, tool),
+        "anchored/b13_budget_msg": rate(used, msg),
+        "anchored/b13_within_tool": rate(within, tool),
+        "anchored/b13_within_msg": rate(within, msg),
+        "anchored/b13_skip_agent": rate(skipped, agent),
+        "anchored/b13_skip_reason": rate(skipped, [not a for a in agent]),
+        "anchored/b13_acc_agent": rate(correct, agent),
+        "anchored/b13_acc_reason": rate(correct, [not a for a in agent]),
+        "anchored/msg_reply_words": rate([words(x) for x in replies], msg),
+        "anchored/reward_mean": sum(r) / n,
+    }
+    if v.get("dup_call"):
+        m["anchored/b14_dup_call"] = rate(dup, call)
+    m["anchored/b16_empty_agent"] = rate(empty, agent)
+    if pt_cfg:  # v16 RL voice metrics: true first-call lead-in rate, talk between chained voice calls, first-step thinking
+        talk = [bool(preamble(x)) for x in replies]
+        vchain = [bool(c) and i.get("pre_tool") is True and i.get("first_call") is False for c, i in zip(call, info)]
+        m["anchored/b16_lead_first"] = rate(talk, vfirst)
+        m["anchored/b16_talk_chain"] = rate(talk, vchain)
+        m["anchored/b16_think_vfirst"] = rate(think, vfirst)
+    if bc.get("reason_exempt_trace"):  # v16: share of reasoning rollouts scored on correctness only (long own thinking)
+        ex = float(bc["reason_exempt_trace"])
+        m["anchored/b16_reason_exempt"] = rate([bool(t) and float(t) >= ex for t in trace], [not a for a in agent])
+        m["anchored/b16_think_reason"] = rate(think, [not a for a in agent])
+    if "reply" in named:
+        m["anchored/b14_reply_ok"] = rate([y > 0 for y in named["reply"]], msg)
+    if "pre" in named:
+        want = [i.get("pre_tool") for i in info]
+        m["anchored/pre_ok_instr"] = rate([x > 0 for x in named["pre"]], [c and w_ is True and o >= 1 for c, w_, o in zip(call, want, speed_ok)])
+        m["anchored/pre_any_text_plain"] = rate([bool(preamble(x)) for x in replies], [c and w_ is False for c, w_ in zip(call, want)])
+    return adv, m
+
+
+def _v11d_advantages(self, logs, info, replies, correct, speed, speed_ok, g, msg, forced, free, nt_all):
+    """v11d correctness-first reward (see correctness_first_rewards): one scalar per rollout, normalised once per
+    group (GRPO) then z-scored over the batch. Forced no-think rollouts only learn where skipping is safe (elsewhere,
+    and when wrong, their advantage is 0), so the skip is never reinforced at an accuracy cost."""
+    v = self.v11
+    ntc = v.get("nothink") or {}
+    n = max(1, len(correct))
+    call = [str(i.get("label") or "").startswith("toolcall:") and not m for i, m in zip(info, msg)]
+    safe = nothink_safe_groups(correct, nt_all, g, self.group, float(ntc.get("margin", 0.05)),
+                               float(ntc.get("g_safe", 0.75)))  # fmt: skip
+    if ntc.get("skip_rows") == "agent":  # v11e: skipping is only ever rewarded on agent (next-action) rows
+        safe = [s and str(i.get("label") or "").startswith("toolcall:") for s, i in zip(safe, info)]
+    extras, extra_w, named = [], [], {}
+    if v.get("reply_len"):
+        named["reply"] = reply_len_rewards(replies, msg, speed_ok, int(v["reply_len"].get("words", 50)))
+        extras.append(named["reply"]); extra_w.append(float(v["reply_len"].get("w", 0.2)))
+    if v.get("pre_tool"):
+        want = [i.get("pre_tool") for i in info]
+        named["pre"] = pre_tool_rewards(replies, call, want, speed_ok, int(v["pre_tool"].get("max_words", 30)))
+        extras.append(named["pre"]); extra_w.append(float(v["pre_tool"].get("w", 0.3)))
+    r = correctness_first_rewards(correct, nt_all, safe, speed, g, float(ntc.get("lam", 0.5)), extras, extra_w,
+                                  float(ntc.get("wrong_skip", 0.0)))  # fmt: skip
+    adv = batch_normalized(group_normalized(r, self.group, self.eps).float(), self.eps)
+    hold = [f and (not s or a < 0) for f, s, a in zip(forced, safe, adv.tolist())]
+    neg_forced = sum(f and a < 0 for f, a in zip(forced, adv.tolist()))
+    adv = torch.where(torch.as_tensor(hold), torch.zeros_like(adv), adv)
+    self.nt_forced = torch.tensor([float(f) for f in forced], dtype=torch.float32)
+    agent = [str(i.get("label") or "").startswith("toolcall:") for i in info]
+
+    def rate(xs, sel):
+        k = sum(sel)
+        return sum(x for x, s in zip(xs, sel) if s) / k if k else 0.0
+
+    unforced = [not f for f in forced]
+    groups = max(1, n // self.group)
+    m = {
+        "anchored/nt_forced_share": sum(forced) / n,
+        "anchored/nt_free_agent": rate(free, [a and u for a, u in zip(agent, unforced)]),
+        "anchored/nt_free_reason": rate(free, [not a and u for a, u in zip(agent, unforced)]),
+        "anchored/nt_acc_forced": rate(correct, forced),
+        "anchored/nt_acc_free": rate(correct, free),
+        "anchored/nt_acc_think": rate(correct, [not x for x in nt_all]),
+        "anchored/nt_forced_negative": neg_forced / n,
+        "anchored/nt_safe_groups": sum(safe[i] for i in range(0, len(safe), self.group)) / groups,
+        "anchored/nt_safe_agent": rate(safe, agent),
+        "anchored/nt_safe_reason": rate(safe, [not a for a in agent]),
+        "anchored/nt_speed_blocked": rate([not s for s in safe], nt_all),
+        "anchored/msg_reply_words": rate([words(x) for x in replies], msg),
+        "anchored/reward_mean": sum(r) / n,
+    }
+    if "pre" in named:
+        want = [i.get("pre_tool") for i in info]
+        m["anchored/pre_ok_instr"] = rate([x > 0 for x in named["pre"]], [c and w is True and o >= 1 for c, w, o in zip(call, want, speed_ok)])
+        m["anchored/pre_ok_plain"] = rate([x > 0 for x in named["pre"]], [c and w is False and o >= 1 for c, w, o in zip(call, want, speed_ok)])
+        m["anchored/pre_any_text_plain"] = rate([bool(preamble(x)) for x in replies], [c and w is False for c, w in zip(call, want)])
+    return adv, m
+
+
+GatedGDPOEstimator._v11_advantages = _v11_advantages_impl
 
 
 class SelfDistillEstimator(_AnchoredEstimator):

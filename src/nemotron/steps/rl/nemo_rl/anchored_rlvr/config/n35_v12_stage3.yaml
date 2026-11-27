@@ -1,0 +1,47 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v12: learn to skip thinking on agent calls inside whole τ² conversations (Stage 3 runner), from v8 split s300.
+# v11f showed per-step rewards over-rate skipping (τ² 44.4, more tool calls): here a skip is only worth it when the
+# whole conversation still succeeds. Same conversation reward as v8s3k (success − 0.2 × (tokens + 150/call) / 4,300,
+# call_pen 0.3 for extra calls, KL to the v8 s300 init, split KL 0.01/0.03) plus:
+# - nothink_p 0.3 (no anneal): 30% of agent calls start with the think close, trained with importance weight 1;
+# - forced_nonneg: a forced skip only learns from conversations that succeeded;
+# - wrong_skip 0.5: a free skip in a failed conversation pays extra.
+
+defaults: n35_v8_stage3.yaml
+
+anchored:
+  stage3:
+    straggler_cut: 1.0
+    w_eff: 0.0
+    w_fail: 0.0
+    cost_lambda: 0.2
+    cost_ref: 4300
+    kl_to_init: true
+    call_beta: 1.0
+    decorrelate_length: 0.5
+    worker_timeout: 300
+    call_pen: 0.3
+    nothink_p: 0.3
+    nothink_anneal: 100000
+    wrong_skip: 0.5
+    forced_nonneg: true
+
+checkpointing:
+  save_period: 10
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v12-stage3}

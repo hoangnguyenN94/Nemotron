@@ -1,0 +1,39 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v11 warm start (before v11d RL): one epoch of SFT from the v8 Stage 1 adapter on the model's own outputs for agent
+# steps (rsd/v11/rows/nemotron/warm.jsonl, 1,800 rows): 1,200 easy steps (harvest no-think solve rate >= 0.75) with an
+# empty thinking + its own correct native-OFF reply (the think close comes first: teaches "skip here"), and 600 hard
+# steps (<= 0.25) with its own correct native-ON thinking + reply (teaches "think here"). RL (v11d) then decides where
+# skipping stays. Runs through plugin/sft_runner.py (step.py routes "_v11w_sft").
+
+defaults: n35_v10_stage1.yaml
+
+anchored:
+  init_adapter: ${oc.env:ANCHORED_INIT_ADAPTER,/mnt/lustre-shared/rapaul/rsd/v8/nemo_rl/stage1_nemotron/checkpoints/step_300/policy/weights/model}
+
+sft:
+  max_num_steps: 28   # 1,800 rows / 64 per step = one epoch
+  max_num_epochs: 1
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v11/rows/nemotron/warm.jsonl}
+
+checkpointing:
+  save_period: 14
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v11-warm-sft}

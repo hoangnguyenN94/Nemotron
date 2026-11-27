@@ -1,0 +1,40 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v15 seed (11-22, opt-in; delete to revert): one epoch of LoRA SFT from the v8 Stage 1 s300 adapter on the model's own
+# outputs (rsd/v15/rows/nemotron/seed.jsonl, built from Stage 1 s300 harvests): generic rows (harvested with an
+# efficiency note, trained without it: concise, every fact kept, a tool call with no preamble), voice-flavour rows
+# (trained with the voice-mode note: a short lead-in before tool calls, spoken replies <= 40 words) and reasoning replay.
+# RL rewards cannot create behaviours the model rarely samples (v13/v14), so they are seeded here; Stage 2 follows.
+# Runs through plugin/sft_runner.py (step.py routes "_v15_seed").
+
+defaults: n35_v10_stage1.yaml
+
+anchored:
+  init_adapter: ${oc.env:ANCHORED_INIT_ADAPTER,/mnt/lustre-shared/rapaul/rsd/v8/nemo_rl/stage1_nemotron/checkpoints/step_300/policy/weights/model}
+
+sft:
+  max_num_steps: ${oc.env:SEED_STEPS,60}
+  max_num_epochs: 1
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v15/rows/nemotron/seed.jsonl}
+
+checkpointing:
+  save_period: ${oc.env:SEED_SAVE,30}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v15-seed}

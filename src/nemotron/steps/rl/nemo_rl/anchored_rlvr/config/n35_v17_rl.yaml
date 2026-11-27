@@ -1,0 +1,41 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v17 RL-lead (11-23, opt-in; delete to revert): the v16 RL-lead run from the v17 seed (seed v4: speak-first rows on
+# τ²-bench's train split, scratchpad v17/mk_seed_v4.py). Two changes:
+#   - budget.voice_first [4, 16]: the first step of a caller turn in voice mode thinks at most ~16 tokens (v16: 40), so
+#     the spoken line comes sooner (v17 goal: first words under 1 s);
+#   - rows stage2_v17.jsonl = the v16 lead rows + τ²-bench train-split next-action steps (scratchpad
+#     v17/mk_v17_rl_rows.py: every step twice, plus 2 voice / 1 plain extra copies of each first call of a caller turn),
+#     so the lead-in decision is also trained on deployment-like tools (airline / retail / telecom APIs).
+# Everything else is the v16 RL-lead: correctness first, lead-in weight 1.0, voice replies <= 40 words, no "already
+# done" claims, empty reply -0.5, split KL 0.01 / 0.03. 20 steps, checkpoints every 10.
+
+defaults: n35_v16_rlead.yaml
+
+anchored:
+  v11:
+    budget:
+      voice_first: [4, 16]
+
+grpo:
+  max_num_steps: ${oc.env:V16_RL_STEPS,20}
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v17/rows/stage2_v17.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v17-rl}

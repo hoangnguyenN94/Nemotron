@@ -1,0 +1,27 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v11g: v11f with a cost on wrong skips. v11f s19-36: free agent skips 15-42% but their accuracy ~0.57-0.72 vs thinking
+# ~0.84, tool acc 0.44-0.79: a wrong skip scored 0 like a wrong thinking answer, so skipping was a free bet. A wrong
+# skip now scores -0.5, so skipping only pays where the model is right about as often as when it thinks.
+
+defaults: n35_v11f_stage2.yaml
+
+anchored:
+  v11:
+    nothink: {agent: 0.375, reason: 0.0, cap: 1024, nonneg: true, reward: lexi, lam: 0.5, margin: 0.05, g_safe: 0.75, skip_rows: agent, think_agent: 0.375, min_think: 8, wrong_skip: 0.5}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v11g-stage2}

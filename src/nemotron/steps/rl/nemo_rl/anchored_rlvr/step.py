@@ -49,6 +49,16 @@ DEFAULT_CONFIG = Path(__file__).parent / "config" / "n35_stage2.yaml"
 
 def main() -> None:
     args, overrides = parse_nemo_rl_args(default_config=DEFAULT_CONFIG, description="NeMo-RL anchored RLVR step")
+    if any(k in Path(args.config).name for k in ("_v8_stage3", "_v12_stage3", "_v20b_stage3", "_v20d_stage3", "_v20e_stage3")):  # Stage 3: τ² conversations
+        from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.stage3 import run_stage3
+
+        run_stage3(config_path=Path(args.config), overrides=overrides)
+        return
+    if any(k in Path(args.config).name for k in ("_v10_stage1", "_v11w_sft", "_v15_seed")):  # v10 Stage 1 / v11 warm start: SFT on own outputs
+        from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.sft_runner import run_v10_sft
+
+        run_v10_sft(config_path=Path(args.config), overrides=overrides)
+        return
     from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.runner import run_anchored_grpo
 
     run_anchored_grpo(config_path=Path(args.config), overrides=overrides)

@@ -1,0 +1,42 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v16 RL-lead (11-23, opt-in; delete to revert): the v16 RL with the lead-in decision made a large share of each batch.
+# In the v16 RL only ~3-5 of 32 prompts per step were voice first calls, and the first-call lead-in rate stayed flat
+# (~25-35%) over 17 steps. Here the rows file adds copies of every first-call tool-call row (2 in voice mode, 1 in plain
+# mode, by the processor's id hash; scratchpad v16/mk_lead_rows.py) and the lead-in term weighs 1.0 instead of 0.5, so a
+# correct call with a short, specific lead-in earns clearly more than a silent one in voice mode, while plain mode still
+# pays 0 for silence and -1 for talking. Everything else is the v16 RL (budgets, voice first-step thinking <= 40, voice
+# replies <= 40 words, empty reply -0.5, no done-claims, split KL 0.01 / 0.03).
+
+defaults: n35_v16_rl.yaml
+
+anchored:
+  v11:
+    pre_tool:
+      share: 0.5
+      w: 1.0
+      max_words: 20
+      natural: true
+      neutral: true
+      no_claims: true
+      text: "Voice mode: your words are spoken to the caller. Keep every reply to one or two short spoken sentences (at most 40 words); never read out long lists. When you need a tool, first say one short sentence, specific to the caller's request, about what you are doing, then make the call in the same turn. Say it only before the first tool call of your turn, never repeat an earlier line, and stay silent between further calls."
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v16/rows/nemotron/stage2_v16_lead.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v16-rlead}

@@ -1,0 +1,52 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v16 RL (11-23, opt-in; delete to revert): short voice RL after the v16 seed (user-approved when the seed does not
+# bring latency down). Everything from v16 Stage 2 (correctness first, per-step thinking budgets, easy reasoning rows
+# cut, long reasoning exempt, split KL 0.01 / 0.03, repeated-call rule) plus:
+#   - budget.voice_first: the first step of a caller turn in voice mode thinks at most ~40 tokens (first words fast);
+#   - reply_len: spoken replies <= 40 words in voice mode, inside the correctness bonus (paid only if the facts are
+#     kept); plain replies effectively unconstrained (words 300) so plain mode does not change;
+#   - pre_tool natural + neutral: a lead-in only before the first call of a caller turn; silence elsewhere scores 0 and
+#     talking there -1 (fixes the v15.1 imbalance that taught silence everywhere); no "already done" claims;
+#   - empty_penalty: an agent reply with no text and no call scores -0.5 (below every other outcome).
+# Starts from the v16 seed checkpoint (ANCHORED init via launcher INIT); 30 steps, checkpoints every 10.
+
+defaults: n35_v16_stage2.yaml
+
+anchored:
+  v11:
+    budget: {tool: [20, 160], msg: [60, 400], g_tighten: 0.5, alpha: 1.0, min_think: 4, lam: 0.5, reason_exempt_trace: 2000,
+             voice_first: [8, 40]}
+    dup_call: true
+    reply_len: {bonus: true, words: 300, words_voice: 40, cover: 0.75, lam: 0.5}
+    pre_tool:
+      share: 0.5
+      w: 0.5
+      max_words: 20
+      natural: true
+      neutral: true
+      no_claims: true
+      text: "Voice mode: your words are spoken to the caller. Keep every reply to one or two short spoken sentences (at most 40 words); never read out long lists. When you need a tool, first say one short sentence, specific to the caller's request, about what you are doing, then make the call in the same turn. Say it only before the first tool call of your turn, never repeat an earlier line, and stay silent between further calls."
+    empty_penalty: 0.5
+
+grpo:
+  max_num_steps: ${oc.env:V16_RL_STEPS,30}
+
+checkpointing:
+  save_period: 10
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v16-rl}

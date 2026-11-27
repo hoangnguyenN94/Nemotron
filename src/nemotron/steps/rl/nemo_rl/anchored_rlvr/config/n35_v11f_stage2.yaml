@@ -1,0 +1,29 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v11f: v11e plus forced-think rollouts on agent rows. v11e s24-30: free agent skipping 0.43-0.87 with skip accuracy
+# 0.21-0.64 (tool acc 0.43-0.66, message acc 0.25-0.48): once most of a group skipped, fewer than 2 thinking rollouts
+# remained, the safe check fell back to the harvest g (>= 0.75 on ~75% of agent rows) and kept paying wrong-prone skips.
+# Each agent group now holds ~3/8 forced skips, ~3/8 forced thinking (the think close is held back for the first 8
+# tokens via vLLM min_tokens) and ~2/8 free choices, so skipping is always judged against real thinking rollouts.
+
+defaults: n35_v11e_stage2.yaml
+
+anchored:
+  v11:
+    nothink: {agent: 0.375, reason: 0.0, cap: 1024, nonneg: true, reward: lexi, lam: 0.5, margin: 0.05, g_safe: 0.75, skip_rows: agent, think_agent: 0.375, min_think: 8}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v11f-stage2}

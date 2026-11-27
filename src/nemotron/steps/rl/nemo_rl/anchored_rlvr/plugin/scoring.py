@@ -144,7 +144,10 @@ def _structure(s: str) -> str | None:
             except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
                 continue
             if isinstance(value, (list, tuple, dict)):
-                return json.dumps(value, sort_keys=True, default=str).lower().replace(" ", "")
+                try:
+                    return json.dumps(value, sort_keys=True, default=str).lower().replace(" ", "")
+                except (TypeError, ValueError):  # e.g. {(1, 2): 3} from literal_eval: tuple keys crashed the env
+                    return repr(value).lower().replace(" ", "")
     return None
 
 

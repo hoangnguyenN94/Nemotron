@@ -155,6 +155,35 @@ def _args(a: Any) -> dict[str, Any]:
     return _norm(a or {})
 
 
+def call_key(name: Any, arguments: Any) -> str:
+    """v14: a canonical key of one call (name + normalised arguments), to spot a call repeated from earlier turns."""
+    return json.dumps([str(name or "").strip(), _args(arguments)], sort_keys=True, default=str)
+
+
+def prior_call_keys(messages: list[dict[str, Any]]) -> list[str]:
+    """v14: keys of the assistant tool calls already in a row's conversation (chat ``tool_calls`` shape)."""
+    out = []
+    for m in messages or []:
+        for c in m.get("tool_calls") or []:
+            f = c.get("function") or c
+            out.append(call_key(f.get("name"), f.get("arguments")))
+    return out
+
+
+def duplicate_call(reference: str | None, text: str, prior: list[str] | None) -> bool:
+    """v14: the reply calls a tool exactly as an earlier turn already did (same name and arguments), and that call is
+    not the expected next action. Such repeats are how a model loops on a task it cannot finish."""
+    if not prior:
+        return False
+    try:
+        keys = {call_key(c["name"], c.get("arguments")) for c in parse_calls(text)}
+        exp = {call_key(e.get("name"), e.get("arguments")) for e in (expected_of(reference) or [])
+               if e.get("type") != "message"}  # fmt: skip
+    except Exception:  # a reply that cannot be read is never an error
+        return False
+    return bool((keys & set(prior)) - exp)
+
+
 def matches(reference: str, text: str) -> bool:
     """Whether the reply's next action is the reference's (see the module docstring). A reply that cannot be read is
     wrong, never an error (a malformed sample must not stop a harvest or a training step)."""

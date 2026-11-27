@@ -123,3 +123,13 @@ def test_estimator_writes_kl_scale() -> None:
     est.apply_sample_mask(td)
     assert torch.equal(td["kl_scale"], torch.tensor([2.5, 1.0]))
     assert GatedGDPOEstimator(2).kl_split == {}
+
+
+def test_msg_key_gives_message_steps_their_own_coefficient_and_is_opt_in() -> None:
+    msg, call = 'toolcall:{"type": "message", "content": "Hi"}', 'toolcall:{"name": "get_user", "arguments": {}}'
+    split = {**SPLIT, "msg": 0.02}
+    assert ks.row_kl_coef(split, msg, "tool/conv") == 0.02
+    assert ks.row_kl_coef(split, call, "tool/conv") == 0.05  # function calls keep the tool coefficient
+    assert ks.row_kl_coef(split, "12", "math/gsm8k") == 0.02
+    assert ks.row_kl_coef(SPLIT, msg, "tool/conv") == 0.05  # without msg: unchanged behaviour
+    assert ks.is_message_label(f"toolcall:[{msg[9:]}]") and not ks.is_message_label("toolcall:not json")

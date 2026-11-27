@@ -1,0 +1,47 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v13 (revised 11-22 after the plan review): one Stage 2 from the v8 Stage 1 s300 adapter, thinking ON everywhere.
+# v11 / v12: skipping the thinking switches the model into native-OFF behaviour (τ² −19, looping tool calls); shortening
+# thinking inside the thinking mode does not. Biggest blocking cost: thinking before speaking (~340 tokens/message step).
+# Reward (advantage._v13_advantages): correct = 1 + 0.5 * s (+ small reply / speak-before-tools terms), wrong = 0.
+#   agent rows: s = min(1, budget / thinking); budget = the step's own shortest correct thinking (row `trace`, from the
+#     native ON harvest) x (1 - 0.5 g), clamped to tool 20-160 / message 60-400 tokens; < 4 thinking tokens = s 0 (the
+#     model never leaves the thinking mode);
+#   reasoning rows: the v8 Stage 2 term g * min(1, L_off / L).
+# Agent rows are doubled in the data (rsd/v13/rows/nemotron/stage2_agentx2.jsonl, 47.5% agent) for a stronger latency
+# signal; speak-before-tools on instructed agent rows (v11's term); reply ~60 words. No forced skips, no warm start.
+# Split KL 0.01/0.03 (user). Targets: full EVA turn ~5 s, first words ~1-1.5 s, accuracy within 1-2 of v8.
+
+defaults: n35_stage2.yaml
+
+anchored:
+  agent_signals: {think_only: true, partial: true, msg_cover: 0.5, write_speed: 0.0, tool_speed: 1.0}
+  kl_split: {default: 0.01, tool: 0.03}
+  v11:
+    budget: {tool: [20, 160], msg: [60, 400], g_tighten: 0.5, alpha: 1.0, min_think: 4, lam: 0.5}
+    reply_len: {words: 60, w: 0.2}
+    pre_tool:
+      share: 0.5
+      w: 0.3
+      max_words: 30
+      text: "Voice mode: your words are spoken to the caller. Before you call a tool, first say one short sentence telling the caller what you are doing (for example \"Let me check that for you.\"), then make the call in the same turn."
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v13/rows/nemotron/stage2_agentx2.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v13-stage2}

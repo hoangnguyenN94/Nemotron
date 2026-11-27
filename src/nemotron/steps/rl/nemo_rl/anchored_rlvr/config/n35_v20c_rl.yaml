@@ -1,0 +1,44 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v20 Stage B v3 (11-24): single-step ANCHORED voice RL, from v20 Stage A v2 (per-row-loss SFT). Rows
+# (rsd/v20/rows/v20c_rl.jsonl): every v20 Stage A prompt (τ² train + v16 + 328 Pivot domains) twice — a voice copy
+# carrying its own g (share of 16 / 32-token-thought samples that were correct) and trace (shortest correct thinking),
+# and a plain copy with neither — plus correctness-only reasoning / IFEval replay.
+# Voice turn-first steps earn 1 + lam·min(1, b / think) when correct, b = clamp(trace × (1 − 0.5·g), 16, 1024): tight
+# only where short thinking solves the step (our anchored budget, per step); writes keep their thinking (write_speed 0).
+# Plain agent steps and reasoning: correctness only (budget 4096, reason_speed 0) so normal mode stays native.
+# Lead-in, reply-length and empty-reply terms as v16 RL. Split KL 0.01 / 0.03.
+
+defaults: n35_v16_rl.yaml
+
+anchored:
+  init_adapter: ${oc.env:ANCHORED_INIT_ADAPTER,/mnt/lustre-shared/rapaul/rsd/v11/nemo_rl/v20a2_native_nemotron/checkpoints/step_132/policy/weights/model}
+  v11:
+    budget: {tool: [20, 4096], msg: [60, 4096], g_tighten: 0.5, alpha: 1.0, min_think: 4, lam: 0.5,
+             reason_exempt_trace: 2000, reason_speed: 0.0, voice_first: [16, 1024], voice_first_msg: [16, 1024]}
+
+grpo:
+  max_num_steps: ${oc.decode:${oc.env:V20C_STEPS,60}}
+
+checkpointing:
+  save_period: 10
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v20/rows/v20c_rl.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v20c-rl}

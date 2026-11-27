@@ -1,0 +1,29 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v11c: v11 with two changes after v11b steps 16-25 (free no-think on reasoning rows rose to ~0.5 at ~15 points lower
+# accuracy than thinking; agent rows stayed at 0; training acc ~7 points under v8 on the same batches):
+# - nothink.reason 0: no forced no-think on reasoning rows (the native-ON accuracy target lives there);
+# - nothink.margin 0.05 (AdaptThink-style constraint): in each group, no-think rollouts (forced or free) keep their
+#   length reward only when their accuracy is within 5 points of the group's thinking rollouts.
+
+defaults: n35_v11_stage2.yaml
+
+anchored:
+  v11:
+    nothink: {agent: 0.25, reason: 0.0, cap: 1024, nonneg: true, margin: 0.05}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v11c-stage2}

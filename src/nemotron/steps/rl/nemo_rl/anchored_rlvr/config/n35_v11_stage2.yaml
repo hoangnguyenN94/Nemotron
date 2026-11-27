@@ -1,0 +1,45 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v11: one Stage 2 (from the Stage 1 adapter) for a low-latency voice agent (opt-in; delete this file to revert).
+#
+# Base = v8 split KL 0.01/0.03 + tool_speed 1 (the best Nemotron Stage 2). Added (plugin/*, anchored.v11):
+# - nothink: adaptive no-think. A share of first turns has the think close appended by the vLLM worker and trained as
+#   the first generated token (behaviour log-prob 0), so a correct no-think reply raises the policy's own probability
+#   of skipping the thinking on that kind of step; the g-gated length reward already pays a correct no-think reply the
+#   most (L = 1). Forced failures take no negative advantage (nonneg), so the model learns *when* no-think works
+#   without being pushed to think longer elsewhere. Per-turn signal = each harvested step's own no-think solve rate g
+#   (75% of tool-call steps have g >= 0.75; message steps 48%).
+# - reply_len: message steps (the agent speaking) earn min(1, 50 / words) when correct: short spoken replies.
+# - pre_tool: half the agent rows (by id) carry a speak-before-tools instruction in the system prompt; with it, one
+#   short lead-in sentence before a correct call is rewarded, without it any text before a call is not (τ²-style APIs
+#   reject a message with both), so the behaviour follows the instruction.
+
+defaults: n35_stage2.yaml
+
+anchored:
+  agent_signals: {think_only: true, partial: true, msg_cover: 0.5, write_speed: 0.0, tool_speed: 1.0}
+  kl_split: {default: 0.01, tool: 0.03}
+  v11:
+    nothink: {agent: 0.25, reason: 0.125, cap: 1024, nonneg: true}
+    reply_len: {words: 50, w: 0.5}
+    pre_tool:
+      share: 0.5
+      w: 0.5
+      max_words: 30
+      text: "Voice mode: your words are spoken to the caller. Before you call a tool, first say one short sentence telling the caller what you are doing (for example \"Let me check that for you.\"), then make the call in the same turn."
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v11-stage2}

@@ -1,0 +1,51 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v10 Stage 1 (11-20): LoRA SFT of NVIDIA Nemotron 3.5 Lightning (native, no adapter) on its own shortest naturally
+# closed, correct thinking traces for agent next-action rows (plugin/sft_runner.py; data from the brief harvest).
+# Stage 2's policy backend (Automodel EP 8, TE, LoRA targets); no generation. 4,108 rows, global batch 64:
+# 64 steps per epoch, 3 epochs = 192 steps; checkpoints every 60 steps (evals at s60 / s120 / s180) and at the end.
+
+defaults: n35_stage2.yaml
+
+sft:
+  max_num_steps: 192
+  max_num_epochs: 3
+  val_period: 0
+  val_batches: 0
+  val_global_batch_size: 8
+  val_micro_batch_size: 1
+  val_at_start: false
+  val_at_end: false
+  seed: 42
+
+policy:
+  train_global_batch_size: 64
+  train_micro_batch_size: 1
+  max_total_sequence_length: 14336  # prompts <= 12,000 + target (trace + reply) <= ~2.3k
+  optimizer:
+    kwargs:
+      lr: 2.0e-5
+
+data:
+  shuffle: true
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v10/rows/nemotron/stage1_sft.jsonl}
+
+checkpointing:
+  save_period: 60
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v10-stage1}

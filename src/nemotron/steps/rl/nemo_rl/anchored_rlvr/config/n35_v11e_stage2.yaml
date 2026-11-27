@@ -1,0 +1,28 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v11e: v11d with skipping learned on agent rows only. v11d steps 1-8 (from the warm start): reasoning rows learned to
+# skip again (0 -> 0.52) at lower accuracy because half their groups looked "safe"; training acc ~10 below v8. Here
+# reasoning rows are never forced and a correct skip on them scores 1 (below a correct thinking answer), so they only
+# get the Stage 2 length push toward L_off; agent rows keep the forced 3/8 and the safe-skip bonus.
+
+defaults: n35_v11d_stage2.yaml
+
+anchored:
+  v11:
+    nothink: {agent: 0.375, reason: 0.0, cap: 1024, nonneg: true, reward: lexi, lam: 0.5, margin: 0.05, g_safe: 0.75, skip_rows: agent}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v11e-stage2}

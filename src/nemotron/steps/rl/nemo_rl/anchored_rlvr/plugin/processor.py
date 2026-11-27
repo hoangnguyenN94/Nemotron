@@ -181,14 +181,35 @@ def anchored_processor(
     *,
     stage: int,
     family: str,
+    think_cap: dict[str, Any] | None = None,
+    v11: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """NeMo-RL ``TaskDataProcessFnCallable``: one row -> ``DatumSpec`` (bind ``stage`` / ``family`` with partial)."""
+    """NeMo-RL ``TaskDataProcessFnCallable``: one row -> ``DatumSpec`` (bind ``stage`` / ``family`` with partial).
+
+    ``think_cap`` (opt-in ``anchored.think_cap_msg``, ``{cap, frac}``): Stage-2 message rows get the first-turn
+    think-cap sentinel (``reply_cap.think_cap_marker``) as their stop strings."""
     import torch
 
     messages, tools = chat_of(datum_dict)
+    pre_tool = v11_pre_tool(datum_dict, (v11 or {}).get("pre_tool")) if stage == 2 else None
+    if pre_tool:
+        messages = with_system_note(messages, pre_tool)
     thinking = stage == 2
     prompt = prompt_ids(tokenizer, messages, thinking=thinking, family=family, tools=tools)
     info = env_info(datum_dict, stage=stage)
+    if stage == 2 and v11 and v11.get("budget") and datum_dict.get("trace"):
+        info["trace_tokens"] = len(ids(tokenizer, str(datum_dict["trace"])))  # v13: the row's shortest correct thinking
+    if stage == 2 and v11 and v11.get("dup_call") and is_agent_label(datum_dict.get("label")):
+        from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.toolcall import prior_call_keys
+
+        info["prior_calls"] = prior_call_keys(messages)  # v14: calls already made earlier in the conversation
+    if stage == 2 and v11 and v11.get("pre_tool") and is_agent_label(datum_dict.get("label")):
+        info["pre_tool"] = bool(pre_tool)  # v11: the speak-before-tools instruction is in this row's system prompt
+        if (v11.get("pre_tool") or {}).get("natural"):  # v15: first call of a turn + the agent's earlier spoken lines
+            convo = [m for m in messages if m.get("role") != "system"]
+            info["first_call"] = bool(convo) and convo[-1].get("role") == "user"
+            info["earlier_lines"] = [str(m.get("content") or "").strip() for m in convo
+                                     if m.get("role") == "assistant" and str(m.get("content") or "").strip()][-6:]
     if stage == 1 and datum_dict.get("trace"):
         info["teacher_prefix_ids"] = teacher_prefix_ids(
             tokenizer, messages, datum_dict["trace"], family=family, tools=tools
@@ -198,7 +219,7 @@ def anchored_processor(
     if len(prompt) >= max_seq_length:  # as NeMo-RL's math processor: keep a stub, out of the loss
         token_ids = token_ids[: min(4, max_seq_length)]
         loss_multiplier = 0.0
-    return {
+    out = {
         "message_log": [{"role": "user", "content": tokenizer.decode(prompt), "token_ids": token_ids}],
         "length": len(prompt),
         "extra_env_info": info,
@@ -206,9 +227,73 @@ def anchored_processor(
         "idx": idx,
         "task_name": datum_dict["task_name"],
     }
+    stops = first_turn_stop_strings(datum_dict.get("label"), stage=stage, think_cap=think_cap)
+    nothink = v11_nothink_marker(datum_dict.get("label"), (v11 or {}).get("nothink"), tokenizer, family) if stage == 2 else None
+    if nothink:
+        stops = (stops or []) + [nothink]
+    if stops:
+        out["stop_strings"] = stops
+    return out
 
 
-def register(*, stage: int, family: str, name: str = PROCESSOR_NAME) -> None:
+def first_turn_stop_strings(label: Any, *, stage: int, think_cap: dict[str, Any] | None) -> list[str] | None:
+    """The think-cap sentinel for a Stage-2 message row when ``think_cap`` is set, else None (stock behaviour)."""
+    if stage != 2 or not think_cap:
+        return None
+    from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.kl_split import is_message_label
+    from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.reply_cap import think_cap_marker
+
+    if not is_message_label(label):
+        return None
+    return [think_cap_marker(int(think_cap["cap"]), float(think_cap["frac"]))]
+
+
+def is_agent_label(label: Any) -> bool:
+    return str(label or "").startswith("toolcall:")
+
+
+def v11_nothink_marker(label: Any, cfg: dict[str, Any] | None, tokenizer: Any, family: str) -> str | None:
+    """v11 adaptive no-think: the first-turn sentinel with this row kind's forced share (``agent`` for next-action
+    rows, ``reason`` for the rest; code rows none: their reply cap would cut programs), or None."""
+    if not cfg:
+        return None
+    if str(label or "").startswith("code:"):
+        return None
+    agent = is_agent_label(label)
+    p = float(cfg.get("agent" if agent else "reason", 0.0))
+    p_think = float(cfg.get("think_agent" if agent else "think_reason", 0.0))  # v11f forced-think share
+    if p <= 0 and p_think <= 0:
+        return None
+    from nemotron.steps.rl.nemo_rl.anchored_rlvr.plugin.reply_cap import nothink_marker
+
+    return nothink_marker(p, special_ids(tokenizer, family)[0], int(cfg.get("cap", 1024)), p_think,
+                          int(cfg.get("min_think", 8)))  # fmt: skip
+
+
+def v11_pre_tool(datum: dict[str, Any], cfg: dict[str, Any] | None) -> str | None:
+    """v11 speak-before-tools: the instruction text for a deterministic ``share`` of agent rows (by row id), else None.
+    Rows without it keep the plain prompt, where the reward asks for no text before a tool call (τ²-style APIs reject a
+    message that has both), so the behaviour follows the instruction instead of leaking into every agent."""
+    if not cfg or not is_agent_label(datum.get("label")):
+        return None
+    import hashlib
+
+    h = int(hashlib.md5(str(datum.get("id")).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return str(cfg["text"]) if h < float(cfg.get("share", 0.5)) else None
+
+
+def with_system_note(messages: list[dict[str, Any]], note: str) -> list[dict[str, Any]]:
+    """``messages`` with ``note`` appended to the system message (one is added when there is none)."""
+    msgs = [dict(m) for m in messages]
+    if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
+        msgs[0]["content"] = msgs[0]["content"].rstrip() + "\n\n" + note
+    else:
+        msgs.insert(0, {"role": "system", "content": note})
+    return msgs
+
+
+def register(*, stage: int, family: str, name: str = PROCESSOR_NAME, think_cap: dict[str, Any] | None = None,
+             v11: dict[str, Any] | None = None) -> None:
     """Register the processor with NeMo-RL for this stage and model family."""
     from nemo_rl.data.processors import PROCESSOR_REGISTRY, register_processor
 
@@ -216,4 +301,4 @@ def register(*, stage: int, family: str, name: str = PROCESSOR_NAME) -> None:
         raise ValueError(f"unknown family {family!r}; have {sorted(LAYOUTS)}")
     if name in PROCESSOR_REGISTRY:
         return
-    register_processor(name, partial(anchored_processor, stage=stage, family=family))
+    register_processor(name, partial(anchored_processor, stage=stage, family=family, think_cap=think_cap, v11=v11))

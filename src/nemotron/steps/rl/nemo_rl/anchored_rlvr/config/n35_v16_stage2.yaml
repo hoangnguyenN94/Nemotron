@@ -1,0 +1,46 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# v16 Stage 2 (11-22, opt-in; delete to revert): short Stage 2 from the v8 Stage 1 s300 adapter for the v16 recipe
+# (Stage 1 -> this -> speak-first voice seed -> short RL). Same reward as v13 (thinking ON, correctness first, per-step
+# thinking budgets on agent rows, split KL 0.01 / 0.03) but with NO voice data (no speak-before-tools, no reply budget)
+# and with hard reasoning protected:
+#   - rows: rsd/v16/rows/nemotron/stage2_v16.jsonl = the v13 rows with the easy reasoning rows (solved without thinking,
+#     g = 1) cut from 4,623 to 1,500 (scratchpad v16/mk_s2_rows.py);
+#   - budget.reason_exempt_trace: a reasoning row whose own shortest correct thinking is >= 2,000 tokens is scored on
+#     correctness only (plugin/advantage.py budget_scores), so long problems are never pushed shorter.
+# Short by design (earlier Stage 2 runs peaked at s20-s60): 30 steps, checkpoints every 10.
+
+defaults: n35_stage2.yaml
+
+anchored:
+  agent_signals: {think_only: true, partial: true, msg_cover: 0.5, write_speed: 0.0, tool_speed: 1.0}
+  kl_split: {default: 0.01, tool: 0.03}
+  v11:
+    budget: {tool: [20, 160], msg: [60, 400], g_tighten: 0.5, alpha: 1.0, min_think: 4, lam: 0.5, reason_exempt_trace: 2000}
+    dup_call: true
+
+grpo:
+  max_num_steps: ${oc.env:V16_S2_STEPS,30}
+
+checkpointing:
+  save_period: 10
+
+data:
+  train:
+    data_path: ${oc.env:ANCHORED_TRAIN_JSONL,/mnt/lustre-shared/rapaul/rsd/v16/rows/nemotron/stage2_v16.jsonl}
+
+logger:
+  wandb:
+    name: ${oc.env:WANDB_NAME,anchored-n35-v16-stage2}
