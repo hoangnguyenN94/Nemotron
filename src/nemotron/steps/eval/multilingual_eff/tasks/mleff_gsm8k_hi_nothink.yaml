@@ -1,0 +1,28 @@
+task: mleff_gsm8k_hi_nothink
+tag:
+  - mleff_all
+  - mleff_gsm8k_nothink
+dataset_path: nvidia/GSM8K-Hi
+test_split: test
+process_docs: !function utils.process_gsm8k_hi
+doc_to_text: !function utils.gsm_nothink
+doc_to_target: gold
+process_results: !function utils.process_gsm_results
+output_type: generate_until
+generation_kwargs:
+  until: []
+  do_sample: true
+  temperature: 1.0
+  max_gen_toks: 32768
+metric_list:
+  - metric: acc
+    aggregation: mean
+    higher_is_better: true
+  - metric: parsed
+    aggregation: mean
+    higher_is_better: true
+  - metric: think_closed
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1.0

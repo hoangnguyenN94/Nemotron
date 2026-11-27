@@ -1,0 +1,28 @@
+task: mleff_vmlu_vi_think
+tag:
+  - mleff_all
+  - mleff_vmlu_think
+dataset_path: Hamana0509/VMLU
+test_split: validation
+process_docs: !function utils.process_vmlu
+doc_to_text: !function utils.vmlu_think
+doc_to_target: gold
+process_results: !function utils.process_vmlu_results
+output_type: generate_until
+generation_kwargs:
+  until: []
+  do_sample: true
+  temperature: 1.0
+  max_gen_toks: 32768
+metric_list:
+  - metric: acc
+    aggregation: mean
+    higher_is_better: true
+  - metric: parsed
+    aggregation: mean
+    higher_is_better: true
+  - metric: think_closed
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1.0

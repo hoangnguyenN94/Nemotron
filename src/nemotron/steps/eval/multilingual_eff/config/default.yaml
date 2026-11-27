@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# /// script
+# [tool.runspec]
+# schema = "1"
+# name = "steps/data_prep/self_harvest"
+# image = "nvcr.io/nvidia/nemo-rl:v0.6.0"
+#
+# [tool.runspec.run]
+# launch = "python"
+#
+# [tool.runspec.config]
+# dir = "./config"
+# default = "default"
+
+# Multilingual reasoning-efficiency suite against one served model (CPU job; the model runs elsewhere).
+#
+#   uv run nemotron steps run eval/multilingual_eff target.url=<endpoint> output_dir=<dir>
+#   uv run nemotron steps run eval/multilingual_eff -c lightning30b target.url=<endpoint> output_dir=<dir>
+#
+# The endpoint must serve /v1/completions (vLLM). Prompts are rendered here with target.tokenizer's chat template,
+# so use the served model's own tokenizer and revision.
+
+target:
+  url: ${oc.env:MLEFF_ENDPOINT,null}        # base URL, without /v1
+  model_id: null                            # served model name (GET <url>/v1/models)
+  tokenizer: null                           # HF repo whose chat template and tokenizer the model uses
+  revision: null
+  api_key_env: null                         # NAME of the env var holding the endpoint token (never the token)
+label: null                                 # model name in summary.md (default: target.model_id)
+
+languages: [en, vi, hi]
+conditions: [think, nothink]                # thinking ON / OFF, through the chat template's enable_thinking
+# mgsm gsm8k polymath pluramath mmluprox vmlu milu arenahard, plus agentic (τ-bench 2.0 / SEATau)
+families: [mgsm, gsm8k, polymath, pluramath, mmluprox, vmlu, milu, arenahard]
+
+# model-card sampling; passed to lm-eval as --gen_kwargs
+generation:
+  temperature: 1.0
+  top_p: 0.95
+  max_gen_toks: 32768
+concurrency: 128
+limit: null                                 # items per task; set 5 for a smoke run
+dry_run: false                              # print the lm-eval / tau2 commands only
+output_dir: ${oc.env:MLEFF_RESULTS_DIR,./output/eval/multilingual_eff}
+
+scoring:
+  lid_model: null                           # fastText lid.176.ftz path: adds ans_lang (answers in the asked language)
+
+# m-ArenaHard: thinking-OFF answers judged against the same model's thinking-ON answers
+judge:
+  enabled: true
+  url: https://inference-api.nvidia.com/v1/chat/completions
+  model: nvidia/deepseek-ai/deepseek-v4.1-flash-1017   # the judge behind REFERENCE.md
+  api_key_env: NVIDIA_INFERENCE_KEY
+  concurrency: 16
+
+# only used when families includes agentic
+agentic:
+  benchmarks: [tau-en, tau-hi, seatau-vi]
+  agent:                                    # chat endpoint with tool-call and reasoning parsers
+    url: null                               # .../v1
+    model_id: ${target.model_id}
+    sampling: {temperature: 1.0, top_p: 0.95}
+  user_llm:                                 # user simulator, NL-assertion / communication judge, env interface
+    url: null                               # .../v1 (REFERENCE.md: gpt-oss-120b)
+    model_id: gptoss120b
+    args: {temperature: 0.0, reasoning_effort: low}
+  api_key_env: null                         # NAME of the env var with the token for both endpoints, if any
+  concurrency: 16
+  num_tasks: null                           # per domain; null = all
+  workdir: null                             # benchmark checkouts (default: <output_dir>/agentic/_src)

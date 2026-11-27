@@ -16,6 +16,7 @@ how you know SFT, RL, optimization, or conversion actually helped.
 | Need | Step | Input | Output |
 |---|---|---|---|
 | Run a benchmark suite via NeMo Evaluator Launcher | [`eval/model_eval`](model_eval/README.md) | hosted endpoint or `checkpoint_megatron` | `eval_results` |
+| Measure reasoning cost and accuracy, thinking ON / OFF, in en / vi / hi | [`eval/multilingual_eff`](multilingual_eff/README.md) | hosted endpoint (vLLM) | `eval_results` |
 
 ## Data And Artifact Flow
 

@@ -47,6 +47,7 @@
 | Step | Description | Consumes | Produces |
 | --- | --- | --- | --- |
 | [eval/model_eval](eval/model_eval/) | Deploy a Megatron Bridge checkpoint behind an OpenAI-compatible endpoint, or evaluate an existing hosted endpoint, with NeMo Evaluator Launcher. | checkpoint_megatron (optional) | eval_results |
+| [eval/multilingual_eff](eval/multilingual_eff/) | Accuracy and output tokens with thinking ON and OFF in English, Vietnamese and Hindi (MGSM, GSM8K, PolyMath, PluraMath, MMLU-ProX, VMLU, MILU, m-ArenaHard, τ-bench 2.0, SEATau), each paired with English on the same items, against an endpoint you host. | checkpoint_hf | eval_results |
 
 ## optimize — Model Optimization
 

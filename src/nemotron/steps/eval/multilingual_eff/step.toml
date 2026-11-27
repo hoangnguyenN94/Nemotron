@@ -1,0 +1,110 @@
+# Copyright (c) 2025, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[step]
+id = "eval/multilingual_eff"
+name = "Multilingual Reasoning-Efficiency Eval"
+category = "eval"
+description = """Accuracy and output tokens with thinking ON and OFF in English, Vietnamese and Hindi, on six capabilities per language paired with English on the same items: grade-school maths (MGSM, GSM8K), hard maths (PolyMath, PluraMath), knowledge (MMLU-ProX), local knowledge (VMLU, MILU), open-ended quality (m-ArenaHard, thinking OFF judged against thinking ON) and agent tasks (τ-bench 2.0, SEATau). Runs against an OpenAI-compatible endpoint you host; prompts are rendered with the model's own chat template."""
+tags = ["eval", "multilingual", "efficiency", "reasoning", "thinking", "lm-eval", "tau-bench"]
+
+[[consumes]]
+type = "checkpoint_hf"
+description = "The model under test, served by vLLM on /v1/completions (and on /v1/chat/completions with tool-call and reasoning parsers for agent tasks). Its HF repo and revision give the chat template and tokenizer."
+required = true
+
+[[produces]]
+type = "eval_results"
+description = "lm-eval samples per family, summary.json (per task, per language table, m-ArenaHard win rates, agent results) and summary.md (rows Language -> Benchmark, columns thinking OFF / ON, cells accuracy (mean output tokens))."
+
+[[parameters]]
+name = "target.url"
+description = "Endpoint base URL, without /v1."
+
+[[parameters]]
+name = "target.model_id"
+description = "Served model name, as returned by <url>/v1/models."
+
+[[parameters]]
+name = "target.tokenizer"
+description = "HF repo whose chat template and tokenizer the served model uses (with target.revision). Prompts are rendered with it, and output tokens are counted with it."
+
+[[parameters]]
+name = "target.api_key_env"
+description = "Name of the environment variable holding the endpoint token. Never put the token itself in YAML."
+
+[[parameters]]
+name = "languages"
+description = "Languages to run; English is the reference for every target-language benchmark."
+default = ["en", "vi", "hi"]
+
+[[parameters]]
+name = "conditions"
+description = "think (thinking ON) and nothink (thinking OFF), set through the chat template's enable_thinking. m-ArenaHard needs both."
+default = ["think", "nothink"]
+
+[[parameters]]
+name = "families"
+description = "Benchmark families: mgsm, gsm8k, polymath, pluramath, mmluprox, vmlu, milu, arenahard, and agentic for τ-bench 2.0 / SEATau."
+default = ["mgsm", "gsm8k", "polymath", "pluramath", "mmluprox", "vmlu", "milu", "arenahard"]
+
+[[parameters]]
+name = "generation"
+description = "Sampling passed to lm-eval as --gen_kwargs. Use the model card's settings; REFERENCE.md lists the ones behind each reference number."
+default = { temperature = 1.0, top_p = 0.95, max_gen_toks = 32768 }
+
+[[parameters]]
+name = "limit"
+description = "Items per task. 5 for a smoke run (config/smoke.yaml); null for the full suite."
+
+[[parameters]]
+name = "judge"
+description = "m-ArenaHard judge: OpenAI-compatible chat URL, model and api_key_env (the variable name). The reference numbers use nvidia/deepseek-ai/deepseek-v4.1-flash-1017."
+
+[[parameters]]
+name = "agentic"
+description = "τ-bench 2.0 / SEATau: agent endpoint (chat, tool calls, reasoning parser), user-simulator / judge endpoint, concurrency and num_tasks. Benchmarks are checked out at pinned commits."
+
+[[parameters]]
+name = "dry_run"
+description = "Print the lm-eval and tau2 commands without running them."
+default = false
+
+[[parameters]]
+name = "output_dir"
+description = "Durable directory for samples, caches and summaries."
+
+[[strategies]]
+when = "Comparing a trained checkpoint with its base"
+then = "Use the same tokenizer revision, sampling, max_gen_toks, judge and user simulator as the base run, and compare against the base's own numbers from the same setup (REFERENCE.md for released Lightning-30B)."
+
+[[strategies]]
+when = "First run on a new endpoint"
+then = "Run -c smoke (5 items per task, no judge) and read a few samples before the full suite; a smoke score is not evidence of quality."
+
+[[strategies]]
+when = "Agent results with many errored simulations"
+then = "Check n_errored and terminations in summary.json; a cell with >= 10% errored simulations is marked † in summary.md. Fix serving (tool-call parser, context length, replicas) and rerun before reading the score."
+
+[[errors]]
+name = "unclosed_thinking"
+recovery = "think_closed well below 1 means generations hit max_gen_toks or the end-of-thinking marker was stripped; keep skip_special_tokens=False and raise max_gen_toks."
+
+[[errors]]
+name = "wrong_chat_template"
+recovery = "thinking OFF answers that still think, or parsed near 0, mean target.tokenizer is not the served model's; set it to the served model's repo and revision."
+
+[reference]
+skill = "src/nemotron/steps/eval/multilingual_eff/README.md"
+script = "src/nemotron/steps/eval/multilingual_eff/runner.py"

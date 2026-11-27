@@ -1,0 +1,29 @@
+task: mleff_polymath_vi_top_think
+tag:
+  - mleff_all
+  - mleff_polymath_think
+dataset_path: Qwen/PolyMath
+dataset_name: vi
+test_split: top
+process_docs: !function utils.process_polymath
+doc_to_text: !function utils.polymath_think
+doc_to_target: gold
+process_results: !function utils.process_polymath_results
+output_type: generate_until
+generation_kwargs:
+  until: []
+  do_sample: true
+  temperature: 1.0
+  max_gen_toks: 32768
+metric_list:
+  - metric: acc
+    aggregation: mean
+    higher_is_better: true
+  - metric: parsed
+    aggregation: mean
+    higher_is_better: true
+  - metric: think_closed
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1.0

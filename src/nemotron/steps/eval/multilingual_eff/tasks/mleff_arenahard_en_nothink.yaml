@@ -1,0 +1,26 @@
+task: mleff_arenahard_en_nothink
+tag:
+  - mleff_all
+  - mleff_arenahard_nothink
+dataset_path: CohereLabs/m-ArenaHard
+dataset_name: en
+test_split: test
+process_docs: !function utils.process_arena
+doc_to_text: !function utils.arena_nothink
+doc_to_target: question_id
+process_results: !function utils.process_arena_results
+output_type: generate_until
+generation_kwargs:
+  until: []
+  do_sample: true
+  temperature: 1.0
+  max_gen_toks: 32768
+metric_list:
+  - metric: answered
+    aggregation: mean
+    higher_is_better: true
+  - metric: think_closed
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1.0

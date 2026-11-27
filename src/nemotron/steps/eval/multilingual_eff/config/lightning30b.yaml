@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+# /// script
+# [tool.runspec]
+# schema = "1"
+# name = "steps/data_prep/self_harvest"
+# image = "nvcr.io/nvidia/nemo-rl:v0.6.0"
+#
+# [tool.runspec.run]
+# launch = "python"
+#
+# [tool.runspec.config]
+# dir = "./config"
+# default = "default"
+
+# Released Nemotron 3.5 Lightning 30B-A3B (the model behind REFERENCE.md).
+defaults: default.yaml
+target:
+  model_id: lit30b
+  tokenizer: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+  revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+label: Lightning-30B
