@@ -68,7 +68,7 @@ default = "free"
 
 [[parameters]]
 name = "prompt_style"
-description = "`contract` (W1.1 0-shot), `mmlu-prox` (official 5-shot), `polymath` (official boxed note + DW-ACC), `vmlu-leaderboard`. Empty = official style for MMLU-ProX and PolyMath, contract otherwise."
+description = "`contract` (W1.1 0-shot), `mmlu-prox` (official 5-shot), `polymath` (official boxed note + DW-ACC), `vmlu-leaderboard`. Empty = vmlu-leaderboard for VMLU, official style for MMLU-ProX and PolyMath, contract otherwise."
 
 [[parameters]]
 name = "thinking_language_target"

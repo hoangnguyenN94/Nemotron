@@ -1,0 +1,7 @@
+defaults: default.yaml
+
+benchmark: bfcl_vi
+dry_run: true
+subsets: simple_python
+limit: 1
+output_dir: ./output/mr_bfcl/tiny

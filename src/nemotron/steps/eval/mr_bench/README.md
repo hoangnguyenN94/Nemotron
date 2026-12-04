@@ -10,6 +10,7 @@ with this step.
 
 Agent benches on the [Nemotron Adoption Eval Sheet](https://docs.google.com/spreadsheets/d/1gWhZngquu4fngp1zop73wu1F_zsssBSS5z3vHuopBYo/edit?gid=1841659604#gid=1841659604)
 (SEATau-vi, τ-bench 2.0 Hindi/English) live on [`eval/mr_agent`](../mr_agent/README.md).
+BFCL-vi overall lives on [`eval/mr_bfcl`](../mr_bfcl/README.md).
 
 L2 on traces this step already wrote: [`eval/mr_l2`](../mr_l2/README.md).
 
@@ -57,7 +58,7 @@ export NVIDIA_API_KEY=<token>   # or EVAL_API_KEY_NAME + that env var
 uv run nemotron steps run eval/mr_bench -c mgsm_vi --batch <profile> \
   output_dir=$EVAL_RESULTS_DIR/mgsm_vi
 
-# official PolyMath-vi (DW-ACC, T=0.6, 65k)
+# official PolyMath-vi (DW-ACC, T=0.6, sheet 32768)
 uv run nemotron steps run eval/mr_bench -c polymath_vi --batch <profile> \
   output_dir=$EVAL_RESULTS_DIR/polymath_vi
 
@@ -85,26 +86,32 @@ uv run nemotron steps run eval/mr_l2 -c default \
   thinking_language_target=vi
 ```
 
-Sampling defaults match the W1.1 contract (`T=1.0`, `top_p=0.95`,
-`max_tokens=32768`) except official MMLU-ProX (`T=0`, 2048) and official
-PolyMath (`T=0.6`, `top_k=20`, 65536).
+Sheet Vietnamese jobs (the numbers on the Adoption Eval Sheet): thinking on,
+MGSM-vi / MMLU-ProX-vi / VMLU `max_tokens=8192`, PolyMath-vi `32768` at
+`T=0.6` / `top_k=20`. MMLU-ProX stays `T=0` and still stops on `Câu hỏi:`.
+VMLU uses `prompt_style=vmlu-leaderboard` (public test has no gold; submit the CSV).
+
+Hindi / English keep the paper caps unless a config sets them: MMLU-ProX
+thinking off and 2048, PolyMath 65536, other contract benches 32768. Override
+`max_tokens` / `thinking` to reproduce a paper run on Vietnamese too
+(`max_tokens=2048 thinking=false`, `max_tokens=65536`).
 
 Outputs under `output_dir`: `traces.jsonl`, `metrics.json`, `config.json`,
 and `submission.csv` for VMLU.
 
 Sheet mapping (Multilingual Reasoning tab):
 
-| Sheet row | `benchmark=` |
-|---|---|
-| MMLU-ProX-Vi / hi / en | `mmlu_prox_vi`, `mmlu_prox_hi`, `mmlu_prox_en` |
-| MGSM-vi / en | `mgsm_vi`, `mgsm_en` |
-| PolyMath-vi / en | `polymath_vi`, `polymath_en` |
-| PluraMath-hi | `polymath_hi` |
-| VMLU | `vmlu` |
-| GSM8K-Hi / en | `gsm8k_hi`, `gsm8k_en` |
-| MILU-1.5 | `milu_1_5` |
-| m-ArenaHard-vi / hi | `m_arena_hard_vi`, `m_arena_hard_hi` (generate only; pairwise judge is a follow-up) |
-| IFEval | `ifeval` (generate + L2; prompt-level strict acc stays on `eval/model_eval`) |
+| Sheet row | `benchmark=` | Sheet decode |
+|---|---|---|
+| MMLU-ProX-Vi / hi / en | `mmlu_prox_vi`, `mmlu_prox_hi`, `mmlu_prox_en` | vi: thinking on, 8192, T=0. hi/en: thinking off, 2048 |
+| MGSM-vi / en | `mgsm_vi`, `mgsm_en` | vi: thinking on, 8192, prefix `Đáp án`. en: 32768 |
+| PolyMath-vi / en | `polymath_vi`, `polymath_en` | vi: thinking on, 32768, T=0.6. en: 65536 |
+| PluraMath-hi | `polymath_hi` | paper 65536 |
+| VMLU | `vmlu` | `vmlu-leaderboard`, thinking on, 8192 |
+| GSM8K-Hi / en | `gsm8k_hi`, `gsm8k_en` | paper contract 32768 |
+| MILU-1.5 | `milu_1_5` | paper contract 32768 |
+| m-ArenaHard-vi / hi | `m_arena_hard_vi`, `m_arena_hard_hi` | generate only; pairwise judge is a follow-up |
+| IFEval | `ifeval` | generate + L2; prompt-level strict acc stays on `eval/model_eval` |
 
 ## Guardrails
 

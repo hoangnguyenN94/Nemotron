@@ -29,6 +29,8 @@ import re
 from math import isclose
 from typing import Any, Mapping
 
+from nemotron.steps.eval.mr_l2.constants import language_from_name
+
 # QwenLM/PolyMath instruction.py query_dic["vi"] after Python parses the
 # ``$\\boxed\{\}$`` literal: empty \boxed{} in the note, not a filled answer.
 POLYMATH_VI_INSTRUCTION = r"Lưu ý: Vui lòng đặt câu trả lời cuối cùng trong $\boxed{}$."
@@ -66,12 +68,10 @@ def is_polymath_benchmark(name: str | None) -> bool:
 
 
 def polymath_lang(name: str | None) -> str:
-    key = (name or "").strip().lower().replace("-", "_")
-    if key.endswith("_hi") or key == "hi":
-        return "hi"
-    if key.endswith("_en") or key == "en":
-        return "en"
-    return "vi"
+    found = language_from_name(name)
+    if found in POLYMATH_INSTRUCTIONS:
+        return found
+    raise ValueError(f"no PolyMath language in {name!r}")
 
 
 def polymath_instruction(lang: str = "vi") -> str:

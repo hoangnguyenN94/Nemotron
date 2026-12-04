@@ -42,19 +42,111 @@ _OPT_LABEL = re.compile(rf"\b[{''.join(MCQ_AJ)}][\.\)\:]\s*", re.I)
 _OPT_TRAIL = re.compile(rf"^[0-9.,%\s/+\-*×÷=()]+[{''.join(MCQ_AJ)}]\.?\s*$", re.I)
 _MATH_OP = re.compile(r"[=+\-*/×÷^_\\()]")
 _CODE_DECL = re.compile(
-    r"^(def|class|function|void|public|private|const|var|let|int)\b",
+    r"^(def|class|function|void|public|private|protected|const|var|let|int|import|from|package|func)\b",
     re.I,
 )
 _CODE_CTRL = re.compile(
-    r"^(if|for|while|return|switch)\s*\(",
+    r"^(if|elif|else|for|while|return|switch)\s*\(",
     re.I,
 )
-_CODE_HEAD = _CODE_DECL
+_CODE_LEAD = re.compile(
+    r"^(def|class|function|void|public|private|protected|const|var|let|int|"
+    r"if|elif|else|for|while|return|switch|import|from|print|package|func)\b",
+    re.I,
+)
 _CODE_TOKEN = re.compile(
     r"\b(if|for|while|return|def|class|int|void|null|true|false|"
     r"function|const|var|let|display|print)\b",
     re.I,
 )
+_CODE_MARK = re.compile(r"[{}();:=<>]|->|=>")
+# Programming tokens. They do not count as prose words on a code-shaped line.
+_CODE_IDENTS = frozenset(
+    {
+        "def",
+        "class",
+        "function",
+        "void",
+        "public",
+        "private",
+        "protected",
+        "const",
+        "var",
+        "let",
+        "int",
+        "float",
+        "string",
+        "bool",
+        "boolean",
+        "return",
+        "switch",
+        "import",
+        "from",
+        "print",
+        "package",
+        "func",
+        "elif",
+        "else",
+        "while",
+        "range",
+        "true",
+        "false",
+        "null",
+        "none",
+        "self",
+        "this",
+        "len",
+        "str",
+        "list",
+        "dict",
+        "set",
+        "map",
+        "new",
+        "and",
+        "or",
+        "not",
+        "in",
+        "is",
+    }
+)
+
+
+def _fence_marker(line: str) -> str | None:
+    mark = (line or "").strip()
+    if mark.startswith("```"):
+        return "```"
+    if mark.startswith("~~~"):
+        return "~~~"
+    return None
+
+
+def _collapse_fences(text: str) -> list[str]:
+    """Drop fenced blocks before sentence splitting.
+
+    A multiline fence is one allowed span. Splitting it into lines first would
+    score each code line as a language.
+    """
+    out: list[str] = []
+    in_fence = False
+    marker = ""
+    for line in (text or "").split("\n"):
+        found = _fence_marker(line)
+        if found and not in_fence:
+            if line.strip().count(found) >= 2:
+                out.append(found)
+            else:
+                in_fence = True
+                marker = found
+            continue
+        if in_fence:
+            if found == marker:
+                in_fence = False
+                out.append(marker)
+            continue
+        out.append(line)
+    if in_fence:
+        out.append(marker)
+    return out
 
 
 def split_sentences(text: str) -> list[str]:
@@ -62,7 +154,7 @@ def split_sentences(text: str) -> list[str]:
     if not blob.strip():
         return []
     out: list[str] = []
-    for line in blob.split("\n"):
+    for line in _collapse_fences(blob):
         line = collapse_ws(line)
         if not line:
             continue
@@ -143,7 +235,15 @@ def is_code_remainder(text: str) -> bool:
         return True
     if _CODE_TOKEN.search(s) and any(ch in s for ch in "{};"):
         return True
-    return False
+    # `return n - 3` / `for i in range(n):` are code. A prose sentence that
+    # merely starts with the same word is not: it has real words and no mark.
+    if not _CODE_LEAD.match(s):
+        return False
+    if not (_CODE_MARK.search(s) or _MATH_OP.search(s)):
+        return False
+    words = tokenize_words(s)
+    prose = [w for w in words if len(w) >= 5 and w.lower() not in _CODE_IDENTS]
+    return not prose
 
 
 def is_allowed_remainder(text: str) -> bool:

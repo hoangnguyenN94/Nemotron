@@ -4,4 +4,6 @@ benchmark: mgsm_vi
 thinking_language_target: vi
 requested_answer_language: vi
 prompt_style: contract
+thinking: true
+max_tokens: 8192
 output_dir: ./output/mr_bench/mgsm_vi

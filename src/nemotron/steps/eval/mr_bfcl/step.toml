@@ -1,0 +1,110 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[step]
+id = "eval/mr_bfcl"
+name = "Native Reasoning BFCL-vi"
+category = "eval"
+description = """\
+Run EvalScope bfcl_v4 (dataset tuandunghcmut/BFCL_v4_information) against a hosted
+OpenAI-compatible endpoint and write overall_acc from the EvalScope OVERALL row.
+Sheet default is free thinking, T=1.0, top_p=0.95, max_tokens=8192. Does not
+deploy the model. English BFCL pack authoring stays on byob/bfcl. Single-turn
+W1.1 benches stay on eval/mr_bench."""
+tags = ["eval", "native-reasoning", "bfcl", "bfcl-v4"]
+
+[[consumes]]
+type = "eval_endpoint"
+description = "Hosted OpenAI-compatible /v1/chat/completions URL. Direct mode never starts the server."
+required = false
+
+[[produces]]
+type = "eval_results"
+description = "metrics.json (overall_acc, per-subset scores) and evalscope_report.json."
+
+[[parameters]]
+name = "mode"
+description = "`free` (sheet default, thinking on, no prefix) or `forced` (Vietnamese BFCL opener)."
+default = "free"
+
+[[parameters]]
+name = "model_url"
+description = "OpenAI-compatible endpoint URL. Falls back to EVAL_ENDPOINT_URL."
+
+[[parameters]]
+name = "model_name"
+description = "Served model id. Falls back to EVAL_MODEL_HANDLE."
+
+[[parameters]]
+name = "max_tokens"
+description = "Decode budget. Sheet default 8192."
+default = 8192
+
+[[parameters]]
+name = "temperature"
+description = "Sheet default 1.0."
+default = 1.0
+
+[[parameters]]
+name = "top_p"
+description = "Sheet default 0.95."
+default = 0.95
+
+[[parameters]]
+name = "thinking"
+description = "Send enable_thinking. Sheet default true."
+default = true
+
+[[parameters]]
+name = "thinking_prefix"
+description = "Forced mode only. Default: Đây là quá trình suy nghĩ để giải quyết vấn đề:"
+
+[[parameters]]
+name = "subsets"
+description = "Comma-separated BFCL subsets. Empty = official scoring splits. web_search_* only if SERPAPI_API_KEY is set."
+
+[[parameters]]
+name = "limit"
+description = "EvalScope sample cap. Empty = full split."
+
+[[parameters]]
+name = "dry_run"
+description = "Write task.json and metrics.json with overall_acc null. Does not call EvalScope."
+default = false
+
+[[parameters]]
+name = "api_key_name"
+description = "Environment variable that holds the endpoint token. Never put the raw key in YAML."
+default = "NVIDIA_API_KEY"
+
+[[strategies]]
+when = "you need the BFCL-vi overall cell on the Adoption Eval Sheet"
+then = "run eval/mr_bfcl -c bfcl_vi. Read metrics.json overall_acc. Do not parse a local scorer."
+
+[[strategies]]
+when = "comparing Default vs native on the Adoption Eval Sheet"
+then = "run mode=free and mode=forced. Forced uses the BFCL Vietnamese opener, not the W1.1 MGSM opener."
+
+[[errors]]
+name = "endpoint_unreachable"
+recovery = "Host the model first. Direct mode never starts vLLM. Set model_url / EVAL_ENDPOINT_URL."
+
+[[errors]]
+name = "evalscope_missing"
+recovery = "pip install 'evalscope[bfcl]' soundfile 'bfcl-eval==2026.3.23' 'pyarrow<26'."
+
+[reference]
+readme = "src/nemotron/steps/eval/mr_bfcl/README.md"
+lib = "src/nemotron/steps/eval/mr_bfcl/runtime.py"
+protocol = "src/nemotron/steps/eval/mr_bfcl/protocol.py"

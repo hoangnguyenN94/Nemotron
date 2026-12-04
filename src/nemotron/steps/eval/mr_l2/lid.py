@@ -14,8 +14,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import logging
+import os
+import shutil
+import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from nemotron.steps.eval.mr_l2.constants import IN_LANGUAGE_THRESHOLD
@@ -31,9 +38,16 @@ from nemotron.steps.eval.mr_l2.textnorm import (
 )
 from nemotron.steps.eval.mr_l2.types import LanguageScore, TaskKind
 
+LOGGER = logging.getLogger(__name__)
+
 # Minimum alphabetic characters for a remainder to count as a language claim
 # when the detector returns None. Script-agnostic; not a per-language rule.
 _LETTER_MASS = 4
+
+# Official FastText language-id model. Downloaded once into the user cache.
+LID_URL = "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin"
+LID_FILENAME = "lid.176.bin"
+_LID_MIN_BYTES = 1_000_000
 
 # ISO 639-2 / FastText extras → ISO 639-1. Not a language policy.
 _ISO3_TO_1 = {
@@ -50,6 +64,8 @@ _ISO3_TO_1 = {
     "kor": "ko",
     "tha": "th",
     "ara": "ar",
+    "ind": "id",
+    "msa": "id",
 }
 
 
@@ -78,28 +94,54 @@ class CascadingDetector:
 
 @dataclass(frozen=True)
 class ScriptDetector:
-    """Map a dominant *non-Latin* Unicode script to an ISO code.
+    """Map a dominant non-Latin script to an ISO code.
 
-    Latin is left to a lexical/model backend (script is not a language).
-    The label only needs to be comparable to the L2 target: Han vs vi is a miss
-    even if Han is labeled zh rather than ja.
+    Hangul is Korean and kana is Japanese, even when Han characters are more
+    numerous. Han with neither of those is Chinese. Latin is left to the
+    lexical adapter.
     """
 
     min_letters: int = _LETTER_MASS
 
     def detect(self, text: str) -> str | None:
         counts: dict[str, int] = {}
+        kana = 0
+        hangul = 0
         for ch in text or "":
             if not ch.isalpha():
+                continue
+            cp = ord(ch)
+            if _is_kana(cp):
+                kana += 1
+                continue
+            if _is_hangul(cp):
+                hangul += 1
                 continue
             lang = _lang_for_char(ch)
             if not lang:
                 continue
             counts[lang] = counts.get(lang, 0) + 1
+        # Hangul and kana decide Korean and Japanese even when Han characters dominate.
+        if hangul >= self.min_letters:
+            return "ko"
+        if kana >= 2:
+            return "ja"
         if not counts:
             return None
         lang, n = max(counts.items(), key=lambda item: item[1])
         return lang if n >= self.min_letters else None
+
+
+def _is_kana(cp: int) -> bool:
+    return (
+        0x3040 <= cp <= 0x30FF
+        or 0x31F0 <= cp <= 0x31FF
+        or 0xFF66 <= cp <= 0xFF9D
+    )
+
+
+def _is_hangul(cp: int) -> bool:
+    return 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F
 
 
 def _lang_for_char(ch: str) -> str | None:
@@ -253,13 +295,65 @@ _EN_FUNCTION = {
 }
 
 
+# Indonesian function words. Checked on the raw token so Vietnamese diacritics
+# cannot fold into this list.
+_ID_FUNCTION = frozenset(
+    {
+        "yang",
+        "dan",
+        "untuk",
+        "ini",
+        "adalah",
+        "dengan",
+        "tidak",
+        "dari",
+        "pada",
+        "atau",
+        "akan",
+        "juga",
+        "dapat",
+        "dalam",
+        "sebagai",
+        "bahwa",
+        "sudah",
+        "karena",
+        "jika",
+        "maka",
+        "oleh",
+        "telah",
+        "masih",
+        "hanya",
+        "sangat",
+        "tentang",
+        "antara",
+        "setelah",
+        "sebelum",
+        "mereka",
+        "kami",
+        "kita",
+        "anda",
+        "bukan",
+        "jadi",
+        "kemudian",
+        "tersebut",
+        "berikut",
+        "yaitu",
+        "merupakan",
+        "jawaban",
+        "langkah",
+        "menyelesaikan",
+        "berpikir",
+        "masalah",
+    }
+)
+
+
 @dataclass(frozen=True)
 class HeuristicDetector:
-    """Offline Latin adapter: Vietnamese (accented and không-dấu) vs English.
+    """Offline Latin adapter: Vietnamese, English, and Indonesian.
 
-    Used when FastText/GlotLID is not loaded. ``None`` means no signal, not a
-    language id — the scorer does not invent ``und``. Not a substitute for a
-    model LID on French/Spanish/Chinese.
+    Other Latin languages return None. ``None`` is no signal, not a language
+    id — the scorer does not invent ``und``.
     """
 
     def detect(self, text: str) -> str | None:
@@ -269,6 +363,7 @@ class HeuristicDetector:
         vi_strong = 0
         vi_weak = 0
         en = 0
+        idn = 0
         for raw in tokenize_words(blob):
             folded = strip_vietnamese_diacritics(raw).lower()
             if has_distinctive_vietnamese_diacritics(raw):
@@ -280,51 +375,150 @@ class HeuristicDetector:
             if folded in _VI_WEAK and has_vietnamese_diacritics(raw):
                 vi_strong += 1
                 continue
+            if not has_vietnamese_diacritics(raw) and raw.casefold() in _ID_FUNCTION:
+                idn += 1
+                continue
             if folded in _EN_FUNCTION:
                 en += 1
                 continue
             if folded in _VI_WEAK:
                 vi_weak += 1
         vi = vi_strong + (vi_weak if vi_strong else 0)
-        if vi == 0 and en == 0:
+        scores = {"vi": vi, "en": en, "id": idn}
+        best_n = max(scores.values())
+        if best_n == 0:
             return None
-        if vi > en:
-            return "vi"
-        if en > vi:
-            return "en"
-        return "vi" if vi_strong else "en"
+        winners = [code for code, n in scores.items() if n == best_n]
+        if len(winners) == 1:
+            return winners[0]
+        return None
 
 
 class FastTextDetector:
-    """Optional FastText/GlotLID-style backend. No per-language overrides."""
+    """FastText lid.176. A missing model or an unmapped label is no signal."""
 
-    def __init__(self, model_path: str, fallback: LanguageDetector | None = None) -> None:
-        self._fallback = fallback
+    def __init__(self, model_path: str) -> None:
         self._model = None
         try:
             import fasttext  # type: ignore
 
-            self._model = fasttext.load_model(model_path)
+            # load_model writes a warning to stderr; the model object is what we need.
+            with contextlib.redirect_stderr(io.StringIO()):
+                self._model = fasttext.load_model(model_path)
         except Exception:
             self._model = None
 
     def detect(self, text: str) -> str | None:
         blob = (text or "").strip()
-        if not blob or is_numeric_or_symbol(blob):
+        if not blob or is_numeric_or_symbol(blob) or self._model is None:
             return None
-        if self._model is None:
-            return self._fallback.detect(blob) if self._fallback else None
-        label = self._model.predict(blob.replace("\n", " "), k=1)[0][0]
-        code = str(label).replace("__label__", "").replace("-Latn", "").replace("_Latn", "")
-        mapped = _ISO3_TO_1.get(code, code)
-        if len(mapped) >= 2:
-            return mapped[:2]
-        return self._fallback.detect(blob) if self._fallback else None
+        return _predict_label(self._model, blob.replace("\n", " "))
+
+
+def lid_model_path() -> Path:
+    """Path of the default lid.176 model.
+
+    ``FASTTEXT_LID_MODEL`` wins. ``TAU2_FASTTEXT_LID_MODEL_PATH`` is used when
+    that file is already on disk. Otherwise the model lives in the user cache.
+    """
+    override = os.environ.get("FASTTEXT_LID_MODEL") or os.environ.get("MR_L2_FASTTEXT_MODEL")
+    if override:
+        return Path(override).expanduser()
+    tau = os.environ.get("TAU2_FASTTEXT_LID_MODEL_PATH")
+    if tau:
+        tau_path = Path(tau).expanduser()
+        if tau_path.is_file():
+            return tau_path
+    cache_root = os.environ.get("XDG_CACHE_HOME")
+    base = Path(cache_root).expanduser() if cache_root else Path.home() / ".cache"
+    return base / "nemotron" / "fasttext" / LID_FILENAME
+
+
+def _model_ready(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size >= _LID_MIN_BYTES
+    except OSError:
+        return False
+
+
+def ensure_lid_model(path: Path | None = None) -> Path | None:
+    """Return the lid.176 file, downloading it once when it is missing."""
+    dest = (path or lid_model_path()).expanduser()
+    if _model_ready(dest):
+        return dest
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(LID_URL, timeout=180) as src, tmp.open("wb") as out:
+            shutil.copyfileobj(src, out)
+        if not _model_ready(tmp):
+            tmp.unlink(missing_ok=True)
+            return None
+        tmp.replace(dest)
+        return dest
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        LOGGER.warning("FastText lid model is not available at %s", dest)
+        return dest if _model_ready(dest) else None
+
+
+def _predict_label(model, text: str) -> str | None:
+    """Top label from a supervised FastText model.
+
+    fasttext-wheel 0.9.2 calls ``np.array(..., copy=False)``, which raises on
+    NumPy 2. The C++ binding is used when that happens.
+    """
+    try:
+        labels, _probs = model.predict(text, k=1)
+    except ValueError:
+        predictions = model.f.predict(text + "\n", 1, 0.0, "strict")
+        if not predictions:
+            return None
+        _prob, label = predictions[0]
+        return _iso639_1(label)
+    if len(labels) == 0:
+        return None
+    return _iso639_1(labels[0])
+
+
+def _iso639_1(label: object) -> str | None:
+    code = str(label).split("__label__")[-1]
+    code = code.split("-")[0].split("_")[0].lower()
+    mapped = _ISO3_TO_1.get(code, code)
+    if len(mapped) == 2 and mapped.isalpha():
+        return mapped
+    return None
+
+
+_DEFAULT: LanguageDetector | None = None
+
+
+def _offline_detector() -> LanguageDetector:
+    return CascadingDetector((ScriptDetector(), HeuristicDetector()))
 
 
 def default_detector() -> LanguageDetector:
-    """Script (non-Latin) then Vietnamese/English Latin adapter. Plug in FastText via Cascade."""
-    return CascadingDetector((ScriptDetector(), HeuristicDetector()))
+    """FastText lid.176, then script, then the Latin adapter.
+
+    The model is resolved from ``FASTTEXT_LID_MODEL`` or downloaded into the
+    user cache. Script and the Latin adapter run only when FastText has no signal.
+    """
+    global _DEFAULT
+    if _DEFAULT is not None:
+        return _DEFAULT
+    path = ensure_lid_model()
+    if path is None:
+        LOGGER.info("L2 language id: script + Latin adapter")
+        _DEFAULT = _offline_detector()
+        return _DEFAULT
+    fasttext_det = FastTextDetector(str(path))
+    if fasttext_det._model is None:
+        LOGGER.info("L2 language id: script + Latin adapter")
+        _DEFAULT = _offline_detector()
+        return _DEFAULT
+    LOGGER.info("L2 language id: FastText %s", path)
+    _DEFAULT = CascadingDetector((fasttext_det, ScriptDetector(), HeuristicDetector()))
+    return _DEFAULT
 
 
 def _word_weight(text: str) -> int:

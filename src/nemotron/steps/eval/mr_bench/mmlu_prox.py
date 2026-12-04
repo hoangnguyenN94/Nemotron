@@ -23,7 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
 
-from nemotron.steps.eval.mr_l2.constants import MCQ_AJ
+from nemotron.steps.eval.mr_l2.constants import MCQ_AJ, language_from_name
 from nemotron.steps.eval.mr_l2.types import EvalRecord
 
 MMLU_PROX_SHOTS = 5
@@ -168,11 +168,10 @@ def mmlu_prox_lang(name: str | None) -> str:
     key = (name or "").strip().lower().replace("-", "_")
     if key in MMLU_PROX_SOURCES:
         return MMLU_PROX_SOURCES[key]
-    if "mmlu_prox_hi" in key or key.endswith("_hi"):
-        return "hi"
-    if "mmlu_prox_en" in key or key.endswith("_en"):
-        return "en"
-    return "vi"
+    found = language_from_name(key)
+    if found in LANGS:
+        return found
+    raise ValueError(f"no MMLU-ProX language in {name!r}")
 
 
 def mmlu_prox_stop(lang: str = "vi") -> tuple[str, ...]:

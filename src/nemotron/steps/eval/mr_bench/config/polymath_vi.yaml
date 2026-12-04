@@ -4,4 +4,6 @@ benchmark: polymath_vi
 thinking_language_target: vi
 requested_answer_language: vi
 prompt_style: polymath
+thinking: true
+max_tokens: 32768
 output_dir: ./output/mr_bench/polymath_vi

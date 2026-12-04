@@ -1,0 +1,9 @@
+defaults: default.yaml
+
+benchmark: bfcl_vi
+mode: free
+thinking: true
+temperature: 1.0
+top_p: 0.95
+max_tokens: 8192
+output_dir: ./output/mr_bfcl/bfcl_vi

@@ -24,13 +24,16 @@ LID_URL = "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin
 
 SEATAU_DOMAINS = ("airline", "retail", "telecom")
 SEATAU_SCENARIOS = ("english", "l2_tools", "l2_interaction", "l2_domain")
-# Sheet Multilingual Reasoning: HI/EN headline is all five domains, not text-v1 50×3.
+# Full τ-bench domain set. A config can narrow this with `domains`.
 TAU2_DOMAINS = ("airline", "retail", "telecom", "banking_knowledge", "intake")
 CS_OVERLAP_DOMAINS = ("airline", "retail", "telecom")
 
 DEFAULT_USER_MODEL = "openai/azure/openai/gpt-5.5"
 DEFAULT_USER_API_BASE = "https://inference-api.nvidia.com/v1"
 DEFAULT_SEATAU_SCENARIO = "l2_interaction"
-DEFAULT_SEATAU_TRIALS = 3
+# SEATau trial count when the config omits num_trials.
+DEFAULT_SEATAU_TRIALS = 1
+DEFAULT_SEATAU_AGENT_MAX_TOKENS = 8192
+DEFAULT_SEATAU_CONCURRENCY = 4
 DEFAULT_TAU2_TRIALS = 4
 INTAKE_ELICITATION_STRATEGY = "scaffolded"

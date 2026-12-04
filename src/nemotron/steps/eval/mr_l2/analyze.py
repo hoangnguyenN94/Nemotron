@@ -48,7 +48,7 @@ REASON_ORDER = (
     "en",
     "und_latin",
     "other_lang",
-    "vi",
+    "target",
 )
 
 
@@ -66,7 +66,7 @@ def share_bucket(share: float | None) -> str:
     return ">=0.95"
 
 
-def classify_remainder(remainder: str, question_norm: str, *, target: str = "vi") -> str:
+def classify_remainder(remainder: str, question_norm: str, *, target: str) -> str:
     """Label one stripped remainder: allowed span, target match, or leak kind."""
     text = (remainder or "").strip()
     if not text or is_numeric_or_symbol(text):
@@ -83,7 +83,7 @@ def classify_remainder(remainder: str, question_norm: str, *, target: str = "vi"
         kind = "und_latin" if _has_letter_mass(text) else "none_allowed"
         return "copied" if copied else kind
     if lang == target:
-        return "copied" if copied else "vi"
+        return "copied" if copied else "target"
     if copied:
         return "copied"
     if lang == "en":
@@ -99,7 +99,7 @@ def classify_thinking(
     thinking: str,
     question: str = "",
     *,
-    target: str = "vi",
+    target: str,
     options: Sequence[str | None] | None = None,
 ) -> dict[str, Any]:
     """Per-sentence remainder kinds plus a primary fail/pass explanation."""
@@ -129,7 +129,7 @@ def classify_thinking(
             continue
         scored_kinds[kind] += 1
         weight_scored += max(1, weight)
-        if kind == "vi":
+        if kind == "target":
             weight_match += max(1, weight)
 
     share = 1.0 if weight_scored == 0 else weight_match / weight_scored
@@ -170,7 +170,7 @@ def _primary_reason(share: float, leaks: list[dict[str, Any]], scored_kinds: Cou
     return "other"
 
 
-def classify_record(record: Mapping[str, Any], *, target: str = "vi") -> dict[str, Any]:
+def classify_record(record: Mapping[str, Any], *, target: str) -> dict[str, Any]:
     thinking = str(record.get("thinking") or "")
     question = str(record.get("question") or record.get("user_message") or "")
     options = record.get("options")
