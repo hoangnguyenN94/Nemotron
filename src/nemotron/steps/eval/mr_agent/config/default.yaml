@@ -1,4 +1,4 @@
-# Sheet Vietnamese agent slot: SEATau-vi l2_interaction, 3 domains × 3 trials.
+# Default agent bench: SEATau-vi, scenario l2_interaction.
 # Host the agent first. GPT-5.5 user-sim needs NGC_API_KEY.
 
 benchmark: seatau_vi
@@ -11,8 +11,8 @@ output_dir: ./output/mr_agent
 dry_run: false
 fetch: true
 sync: true
-num_trials: 3
-max_concurrency: 1
+num_trials: 1
+max_concurrency: 4
 thinking_language_target: vi
 api_key_name: NGC_API_KEY
 agent_tag: mr-agent

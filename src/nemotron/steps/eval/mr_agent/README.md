@@ -43,7 +43,7 @@ export EVAL_ENDPOINT_URL=https://<host>/v1
 export EVAL_MODEL_HANDLE=<served-model-name>
 export NGC_API_KEY=<token>   # GPT-5.5 user-sim, not the agent key
 
-# SEATau-vi (airline/retail/telecom, l2_interaction, 3 trials)
+# SEATau-vi (airline/retail/telecom, l2_interaction, 1 trial, agent 8192)
 uv run nemotron steps run eval/mr_agent -c seatau_vi --batch <profile> \
   output_dir=$EVAL_RESULTS_DIR/seatau_vi
 
@@ -68,7 +68,7 @@ Outputs under `output_dir`: `commands.json`, `metrics.json`, copied
 
 | Sheet row | `-c` | Protocol |
 |---|---|---|
-| SEATau-vi | `seatau_vi` | airline 50, retail 114, telecom 114; default `l2_interaction` (filled sheet cells); `scenario=l2_domain` for the paper-primary setting; 3 trials |
+| SEATau-vi | `seatau_vi` | airline 50, retail 114, telecom 114 (278 tasks); default `l2_interaction` (filled sheet cells); 1 trial, agent `max_tokens=8192`, concurrency 4. `num_trials=3` is the paper ρ³ override. `scenario=l2_domain` is the paper-primary setting |
 | τ-bench 2.0 Hindi (full domains) | `tau2_hi` | airline 50, retail 114, telecom 114, banking_knowledge 97, intake 200 (`--elicitation-strategy scaffolded`); 4 trials; `--benchmark none` (not released text-v1) |
 | τ-bench English (full domains) | `tau2_en` | same five domains; not the PolyGym 100-task subset |
 
@@ -81,6 +81,7 @@ Outputs under `output_dir`: `commands.json`, `metrics.json`, copied
 
 ## Guardrails
 
+- Do not apply the SEATau 8192 agent cap or 1-trial sheet default to τ-bench.
 - Do not clip Hindi/English to SEATau’s three domains.
 - Do not use `--benchmark text` (text-v1 50×3 freeze) for sheet HI/EN numbers.
 - Do not use PolyGym eval/v1 or the official 100-task English subset as ΔEN.

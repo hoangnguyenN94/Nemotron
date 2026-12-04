@@ -62,7 +62,11 @@ description = "Comma-separated domain filter. Default: SEATau airline/retail/tel
 
 [[parameters]]
 name = "num_trials"
-description = "Trials per task. Sheet: SEATau 3, τ-bench 4."
+description = "Trials per task. Sheet SEATau-vi is 1 (278 tasks). Paper ρ³ is an override (num_trials=3). τ-bench stays 4."
+
+[[parameters]]
+name = "agent_max_tokens"
+description = "SEATau agent decode cap. Sheet default 8192. τ-bench leaves this unset."
 
 [[parameters]]
 name = "num_tasks"

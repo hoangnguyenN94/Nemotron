@@ -27,11 +27,13 @@ from pathlib import Path
 from typing import Any
 
 from nemotron.steps.eval.mr_agent.clone import prepare_harness
-from nemotron.steps.eval.mr_agent.commands import CommandSpec, plan_runs, redacted
+from nemotron.steps.eval.mr_agent.commands import CommandSpec, forced_opener, plan_runs, redacted
 from nemotron.steps.eval.mr_agent.metrics import aggregate_domain_summaries, summarize_results
 from nemotron.steps.eval.mr_agent.pins import (
     CS_OVERLAP_DOMAINS,
     DEFAULT_SEATAU_SCENARIO,
+    DEFAULT_SEATAU_AGENT_MAX_TOKENS,
+    DEFAULT_SEATAU_CONCURRENCY,
     DEFAULT_SEATAU_TRIALS,
     DEFAULT_TAU2_TRIALS,
     DEFAULT_USER_API_BASE,
@@ -40,20 +42,40 @@ from nemotron.steps.eval.mr_agent.pins import (
     SEATAU_SCENARIOS,
     TAU2_DOMAINS,
 )
-from nemotron.steps.eval.mr_l2.constants import FORCED_OPENERS
 
 LOGGER = logging.getLogger(__name__)
 
 SUITES = {
-    "tiny": {"harness": "seatau", "language": "vi", "domains": ("retail",), "scenario": DEFAULT_SEATAU_SCENARIO},
+    "tiny": {
+        "harness": "seatau",
+        "language": "vi",
+        "domains": ("retail",),
+        "scenario": DEFAULT_SEATAU_SCENARIO,
+        "num_trials": 1,
+    },
     "seatau_vi": {
         "harness": "seatau",
         "language": "vi",
         "domains": SEATAU_DOMAINS,
         "scenario": DEFAULT_SEATAU_SCENARIO,
+        "num_trials": DEFAULT_SEATAU_TRIALS,
+        "max_concurrency": DEFAULT_SEATAU_CONCURRENCY,
+        "agent_max_tokens": DEFAULT_SEATAU_AGENT_MAX_TOKENS,
     },
-    "tau2_hi": {"harness": "tau2", "language": "hi", "domains": TAU2_DOMAINS, "scenario": None},
-    "tau2_en": {"harness": "tau2", "language": "en", "domains": TAU2_DOMAINS, "scenario": None},
+    "tau2_hi": {
+        "harness": "tau2",
+        "language": "hi",
+        "domains": TAU2_DOMAINS,
+        "scenario": None,
+        "num_trials": DEFAULT_TAU2_TRIALS,
+    },
+    "tau2_en": {
+        "harness": "tau2",
+        "language": "en",
+        "domains": TAU2_DOMAINS,
+        "scenario": None,
+        "num_trials": DEFAULT_TAU2_TRIALS,
+    },
 }
 
 
@@ -126,7 +148,7 @@ def config_from_mapping(cfg: Mapping[str, Any], *, config_path: Path | None = No
         num_trials=None if cfg.get("num_trials") in (None, "") else int(cfg["num_trials"]),
         num_tasks=None if max_tasks in (None, "", 0, "0") else int(max_tasks),
         task_ids=tuple(_split_csv(cfg.get("task_ids")) or ()),
-        max_concurrency=int(cfg.get("max_concurrency") or cfg.get("concurrency") or 1),
+        max_concurrency=int(cfg.get("max_concurrency") or cfg.get("concurrency") or 0),
         timeout=None if cfg.get("timeout") in (None, "") else float(cfg["timeout"]),
         thinking_prefix=cfg.get("thinking_prefix") or None,
         vllm_prefill=None if cfg.get("vllm_prefill") in (None, "") else _as_bool(cfg.get("vllm_prefill"), True),
@@ -206,16 +228,12 @@ def build_spec(cfg: RunConfig) -> CommandSpec:
     mode = cfg.mode if cfg.mode in {"free", "forced"} else "free"
     prefix = cfg.thinking_prefix
     if mode == "forced" and not prefix:
-        prefix = FORCED_OPENERS.get(language, FORCED_OPENERS["en"])
+        prefix = forced_opener(language)
     if mode == "forced":
         vllm_prefill = True if cfg.vllm_prefill is None else bool(cfg.vllm_prefill)
     else:
         vllm_prefill = bool(cfg.vllm_prefill)
-    trials = cfg.num_trials
-    if trials is None:
-        trials = DEFAULT_SEATAU_TRIALS if suite["harness"] == "seatau" else DEFAULT_TAU2_TRIALS
-    if suite["suite"] == "tiny":
-        trials = cfg.num_trials if cfg.num_trials is not None else 1
+    trials = cfg.num_trials if cfg.num_trials is not None else int(suite.get("num_trials") or 1)
     agent_base = _normalize_url(cfg.model_url or os.environ.get("SEATAU_AGENT_API_BASE") or "")
     agent_llm = cfg.model_name or os.environ.get("SEATAU_AGENT_MODEL") or "dummy"
     user_base = _normalize_url(cfg.user_api_base or os.environ.get("SEATAU_USER_API_BASE") or DEFAULT_USER_API_BASE)
@@ -233,12 +251,18 @@ def build_spec(cfg: RunConfig) -> CommandSpec:
         user_llm=user_llm,
         user_api_base=user_base,
         num_trials=int(trials),
-        max_concurrency=cfg.max_concurrency,
+        max_concurrency=(
+            int(suite["max_concurrency"])
+            if cfg.max_concurrency <= 0 and suite.get("max_concurrency")
+            else max(1, cfg.max_concurrency)
+        ),
         tag=cfg.tag,
         thinking_prefix=prefix if mode == "forced" else None,
         vllm_prefill=bool(vllm_prefill) if mode == "forced" else False,
         enable_thinking=cfg.enable_thinking or mode in {"free", "forced"},
-        agent_max_tokens=cfg.agent_max_tokens,
+        agent_max_tokens=(
+            cfg.agent_max_tokens if cfg.agent_max_tokens is not None else suite.get("agent_max_tokens")
+        ),
         num_tasks=1 if suite["suite"] == "tiny" and cfg.num_tasks is None else cfg.num_tasks,
         task_ids=cfg.task_ids,
         auto_resume=cfg.auto_resume,

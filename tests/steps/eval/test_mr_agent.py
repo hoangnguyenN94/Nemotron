@@ -80,6 +80,7 @@ def test_tau2_hi_full_domains_not_text_v1() -> None:
     assert spec.scenario is None
     assert spec.domains == TAU2_DOMAINS
     assert spec.num_trials == 4
+    assert spec.agent_max_tokens is None
     assert spec.thinking_prefix == FORCED_OPENERS["hi"]
     runs = plan_runs(spec)
     assert [r.domain for r in runs] == list(TAU2_DOMAINS)
@@ -104,7 +105,9 @@ def test_seatau_forced_prefix_in_agent_args() -> None:
         )
     )
     assert spec.scenario == "l2_interaction"
-    assert spec.num_trials == 3
+    assert spec.num_trials == 1
+    assert spec.max_concurrency == 4
+    assert spec.agent_max_tokens == 8192
     assert spec.thinking_prefix == FORCED_OPENERS["vi"]
     assert spec.vllm_prefill is True
     cmd = plan_runs(spec)[0].cmd
@@ -113,6 +116,7 @@ def test_seatau_forced_prefix_in_agent_args() -> None:
     assert "--lang-id vi" in blob
     args = json.loads(cmd[cmd.index("--agent-llm-args") + 1])
     assert args["thinking_prefix"] == FORCED_OPENERS["vi"]
+    assert args["max_tokens"] == 8192
     assert args["vllm_prefill"] is True
     assert args["extra_body"]["chat_template_kwargs"]["enable_thinking"] is True
 
@@ -162,8 +166,17 @@ def test_yaml_and_pins() -> None:
     assert hi["benchmark"] == "tau2_hi"
     assert hi["num_trials"] == 4
     assert hi["fetch"] is True
+    assert "agent_max_tokens" not in hi
     spec = build_spec(config_from_mapping(hi, config_path=STEP_DIR / "config" / "tau2_hi.yaml"))
     assert spec.scenario is None
     assert spec.domains == TAU2_DOMAINS
+    assert spec.num_trials == 4
+    assert spec.max_concurrency == 2
+    assert spec.agent_max_tokens is None
+    seatau = load_step_config(STEP_DIR / "config" / "seatau_vi.yaml")
+    seatau_spec = build_spec(config_from_mapping(seatau, config_path=STEP_DIR / "config" / "seatau_vi.yaml"))
+    assert seatau_spec.num_trials == 1
+    assert seatau_spec.agent_max_tokens == 8192
+    assert seatau_spec.max_concurrency == 4
     assert len(SEATAU_SHA) == 40
     assert len(TAU2_SHA) == 40

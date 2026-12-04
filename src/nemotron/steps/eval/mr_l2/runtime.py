@@ -53,7 +53,7 @@ def run_mr_l2(cfg: Mapping[str, Any], *, config_path: Path | None = None) -> dic
         LOGGER.info("dry-run: %s traces from %s", len(traces), input_path)
         return summary
 
-    default_target = str(cfg.get("thinking_language_target") or "vi")
+    default_target = str(cfg.get("thinking_language_target") or "")
     default_answer = str(cfg.get("requested_answer_language") or default_target)
     threshold = float(cfg.get("threshold") or IN_LANGUAGE_THRESHOLD)
     default_task = cfg.get("task") or "auto"

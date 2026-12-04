@@ -74,6 +74,8 @@ def test_tiny_fake_generate_scores_correct(tmp_path: Path) -> None:
             fetch=False,
             dry_run=False,
             healthcheck=False,
+            thinking_language_target="vi",
+            requested_answer_language="vi",
         ),
         client=_FakeClient(),
     )
@@ -86,6 +88,22 @@ def test_tiny_fake_generate_scores_correct(tmp_path: Path) -> None:
     assert by_id["tiny:eggs"]["parsed_answer"] in {"13", "13.0"}
     assert by_id["tiny:eggs"]["closed"] is True
     assert by_id["tiny:eggs"]["in_language_95"] is True
+
+
+def test_forced_openers_are_the_same_sentence() -> None:
+    from nemotron.steps.eval.mr_bench.prompts import thinking_prefix
+    from nemotron.steps.eval.mr_l2.constants import FORCED_OPENERS
+
+    assert "en" not in FORCED_OPENERS
+    assert FORCED_OPENERS["vi"] == "Đây là quá trình suy nghĩ để giải quyết vấn đề:"
+    assert FORCED_OPENERS["hi"] == "यह समस्या को हल करने की विचार प्रक्रिया है:"
+    assert FORCED_OPENERS["th"] == "นี่คือกระบวนการคิดเพื่อแก้ปัญหา:"
+    assert FORCED_OPENERS["ko"] == "이것은 문제를 해결하기 위한 사고 과정입니다:"
+    assert FORCED_OPENERS["ja"] == "これは問題を解決するための思考過程です:"
+    assert FORCED_OPENERS["zh"] == "这是解决问题的思考过程:"
+    assert FORCED_OPENERS["id"] == "Ini adalah proses berpikir untuk menyelesaikan masalah:"
+    assert thinking_prefix("forced", "ko") == FORCED_OPENERS["ko"]
+    assert thinking_prefix("free", "ko") == ""
 
 
 def test_forced_mode_prefills_think_opener(tmp_path: Path) -> None:
@@ -107,7 +125,7 @@ def test_forced_mode_prefills_think_opener(tmp_path: Path) -> None:
     roles = [m["role"] for m in row["messages"]]
     assert roles[-1] == "assistant"
     assert "<think>" in row["messages"][-1]["content"]
-    assert "từng bước" in row["messages"][-1]["content"]
+    assert "Đây là quá trình suy nghĩ để giải quyết vấn đề:" in row["messages"][-1]["content"]
 
 
 def test_polymath_prompt_and_dw_acc() -> None:
@@ -164,3 +182,62 @@ def test_tiny_yaml_loads() -> None:
     assert named["mmlu_prox_hi"]["prompt_style"] == "mmlu-prox"
     for name, overlay in named.items():
         assert overlay["benchmark"] == name
+
+
+def test_sheet_vi_budgets_do_not_leak_to_hi_en() -> None:
+    from nemotron.steps.eval.mr_bench.mmlu_prox import MMLU_PROX_MAX_TOKENS
+    from nemotron.steps.eval.mr_bench.polymath import POLYMATH_MAX_TOKENS
+    from nemotron.steps.eval.mr_bench.runtime import (
+        config_from_mapping,
+        effective_sampling,
+        official_thinking,
+    )
+    from nemotron.steps.eval.mr_l2.constants import SAMPLING
+
+    def loaded(name: str):
+        raw = load_step_config(STEP_DIR / "config" / f"{name}.yaml")
+        cfg = config_from_mapping(raw, config_path=STEP_DIR / "config" / f"{name}.yaml")
+        style = cfg.prompt_style or default_prompt_style(cfg.benchmark)
+        return cfg, effective_sampling(cfg, style), official_thinking(cfg, style)
+
+    mgsm, mgsm_s, mgsm_think = loaded("mgsm_vi")
+    assert mgsm_s["max_tokens"] == 8192
+    assert mgsm_s["temperature"] == 1.0
+    assert mgsm_think is True
+    assert mgsm.prompt_style == "contract"
+
+    mmlu, mmlu_s, mmlu_think = loaded("mmlu_prox_vi")
+    assert mmlu_s["max_tokens"] == 8192
+    assert mmlu_s["temperature"] == 0.0
+    assert mmlu_think is True
+
+    poly, poly_s, poly_think = loaded("polymath_vi")
+    assert poly_s["max_tokens"] == 32768
+    assert poly_s["temperature"] == 0.6
+    assert poly_think is True
+
+    vmlu, vmlu_s, vmlu_think = loaded("vmlu")
+    assert vmlu.prompt_style == "vmlu-leaderboard"
+    assert default_prompt_style("vmlu") == "vmlu-leaderboard"
+    assert vmlu_s["max_tokens"] == 8192
+    assert vmlu_think is True
+
+    bare = config_from_mapping({"benchmark": "mmlu_prox_vi"})
+    assert bare.max_tokens is None
+    assert bare.thinking is None
+    assert effective_sampling(bare, "mmlu-prox")["max_tokens"] == MMLU_PROX_MAX_TOKENS
+    assert official_thinking(bare, "mmlu-prox") is False
+
+    hi_mmlu, hi_s, hi_think = loaded("mmlu_prox_hi")
+    assert hi_mmlu.max_tokens is None
+    assert hi_mmlu.thinking is None
+    assert hi_s["max_tokens"] == MMLU_PROX_MAX_TOKENS == 2048
+    assert hi_think is False
+
+    _, hi_poly_s, hi_poly_think = loaded("polymath_hi")
+    assert hi_poly_s["max_tokens"] == POLYMATH_MAX_TOKENS == 65536
+    assert hi_poly_think is None
+
+    _, en_s, en_think = loaded("mgsm_en")
+    assert en_s["max_tokens"] == SAMPLING["max_tokens"]
+    assert en_think is None
