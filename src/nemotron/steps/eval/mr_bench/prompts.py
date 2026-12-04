@@ -20,6 +20,7 @@ from collections.abc import Sequence
 
 from nemotron.steps.eval.mr_l2.constants import (
     FORCED_OPENERS,
+    language_from_name,
     GSM8K_EN_INSTRUCTION,
     GSM8K_HI_INSTRUCTION,
     MCQ_AE,
@@ -71,11 +72,15 @@ def format_user_message(
     return body
 
 
-def mgsm_instruction(explicit: str | None = None, lang: str = "vi") -> str:
+def mgsm_instruction(explicit: str | None = None, lang: str = "") -> str:
     text = (explicit or "").strip()
     if text:
         return text
-    return MGSM_EN_INSTRUCTION if lang == "en" else MGSM_VI_INSTRUCTION
+    table = {"vi": MGSM_VI_INSTRUCTION, "en": MGSM_EN_INSTRUCTION}
+    try:
+        return table[lang]
+    except KeyError as exc:
+        raise ValueError(f"no MGSM instruction for {lang!r}") from exc
 
 
 def gsm8k_hi_instruction(explicit: str | None = None) -> str:
@@ -88,15 +93,19 @@ def gsm8k_en_instruction(explicit: str | None = None) -> str:
     return text or GSM8K_EN_INSTRUCTION
 
 
-def mmlu_prox_instruction(explicit: str | None = None, lang: str = "vi") -> str:
+def mmlu_prox_instruction(explicit: str | None = None, lang: str = "") -> str:
     text = (explicit or "").strip()
     if text:
         return text
-    if lang == "hi":
-        return MMLU_PROX_HI_INSTRUCTION
-    if lang == "en":
-        return MMLU_PROX_EN_INSTRUCTION
-    return MMLU_PROX_VI_INSTRUCTION
+    table = {
+        "vi": MMLU_PROX_VI_INSTRUCTION,
+        "hi": MMLU_PROX_HI_INSTRUCTION,
+        "en": MMLU_PROX_EN_INSTRUCTION,
+    }
+    try:
+        return table[lang]
+    except KeyError as exc:
+        raise ValueError(f"no MMLU-ProX instruction for {lang!r}") from exc
 
 
 def milu_instruction(explicit: str | None = None) -> str:
@@ -105,23 +114,19 @@ def milu_instruction(explicit: str | None = None) -> str:
 
 
 def dataset_instruction(source: str | None, explicit: str | None = None) -> str | None:
-    if source == "mgsm_vi":
-        return mgsm_instruction(explicit, lang="vi")
-    if source == "mgsm_en":
-        return mgsm_instruction(explicit, lang="en")
-    if source == "gsm8k_hi":
+    name = source or ""
+    lang = language_from_name(name) or ""
+    if name.startswith("mgsm"):
+        return mgsm_instruction(explicit, lang=lang)
+    if name.startswith("gsm8k") and lang == "hi":
         return gsm8k_hi_instruction(explicit)
-    if source == "gsm8k_en":
+    if name.startswith("gsm8k") and lang == "en":
         return gsm8k_en_instruction(explicit)
-    if source in {"mmlu_prox_vi", "mmlu_prox_vi_val"}:
-        return mmlu_prox_instruction(explicit, lang="vi")
-    if source in {"mmlu_prox_hi", "mmlu_prox_hi_val"}:
-        return mmlu_prox_instruction(explicit, lang="hi")
-    if source in {"mmlu_prox_en", "mmlu_prox_en_val"}:
-        return mmlu_prox_instruction(explicit, lang="en")
-    if source == "milu_1_5":
+    if name.startswith("mmlu_prox"):
+        return mmlu_prox_instruction(explicit, lang=lang)
+    if name.startswith("milu"):
         return milu_instruction(explicit)
-    if source in {"ifeval", "ifeval_en"}:
+    if name.startswith("ifeval"):
         return None
     text = (explicit or "").strip()
     return text or None

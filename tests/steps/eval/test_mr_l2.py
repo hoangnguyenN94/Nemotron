@@ -54,6 +54,34 @@ def test_english_cot_fails_l2() -> None:
     assert not score.in_language_95
 
 
+def test_multiline_code_and_formula_are_not_a_language() -> None:
+    from nemotron.steps.eval.mr_l2.strip import is_code_remainder
+
+    thinking = (
+        "Ta viết hàm như sau.\n"
+        "```python\n"
+        "def f(n):\n"
+        "    return n - 3\n"
+        "```\n"
+        "Cô ấy còn mười ba quả trứng."
+    )
+    score = score_thinking_language(thinking, "vi")
+    assert score.in_language_95
+    assert score.share == 1.0
+    assert "en" not in score.languages
+    assert set(score.languages) <= {"vi", None}
+
+    assert is_code_remainder("return n - 3")
+    assert is_code_remainder("for i in range(n):")
+    assert not is_code_remainder(
+        "If he was able to finish his assignment in 2 hours, how many minutes remain?"
+    )
+    prose = score_thinking_language("Hàm int cộng thêm 3 rồi trả về kết quả.", "vi")
+    assert prose.languages == ("vi",)
+    formula = score_thinking_language(r"Cô ấy còn $16 - 3 = 13$ quả trứng.", "vi")
+    assert formula.languages == ("vi",) and formula.in_language_95
+
+
 def test_maths_only_is_allowed() -> None:
     score = score_thinking_language(r"$$16 - 3 = 13$$", "vi")
     assert score.n_scored == 0
@@ -135,17 +163,34 @@ def test_scorer_follows_any_detector() -> None:
 
 
 def test_unidentified_latin_does_not_poison_or_invent_und() -> None:
+    class _ViOrNone:
+        def detect(self, text: str) -> str | None:
+            return None if "Recall" in text else "vi"
+
+    unidentified = score_thinking_language(
+        ("Cô ấy trừ 3 quả trứng và còn 13 quả. " * 8)
+        + "Recall typical generator rotating magnetic field.",
+        "vi",
+        detector=_ViOrNone(),
+    )
+    assert unidentified.in_language_95
+    assert "und" not in unidentified.languages
+    assert None in unidentified.languages
+
+    # FastText identifies that sentence as English, so it counts against the target.
     mixed = score_thinking_language(
         ("Cô ấy trừ 3 quả trứng và còn 13 quả. " * 8)
         + "Recall typical generator rotating magnetic field.",
         "vi",
     )
-    assert mixed.in_language_95
+    assert mixed.languages[-1] == "en"
     assert "und" not in mixed.languages
+    assert not mixed.in_language_95
     lone = score_thinking_language(
         "Recall typical operation three-phase generator produces rotating magnetic field.",
         "vi",
     )
+    assert lone.languages == ("en",)
     assert not lone.in_language_95
     assert "und" not in lone.languages
     from nemotron.steps.eval.mr_l2.strip import is_code_remainder
@@ -168,6 +213,45 @@ def test_cjk_and_romance_are_not_vietnamese() -> None:
     assert not es.in_language_95
     det = HeuristicDetector()
     assert det.detect("She has 16 eggs and eats 3 so there are 13 left không.") == "en"
+
+
+def test_real_reasoning_detects_each_target_language() -> None:
+    from nemotron.steps.eval.mr_l2.lid import FastTextDetector, ScriptDetector, default_detector
+
+    det = default_detector()
+    assert isinstance(det.detectors[0], FastTextDetector)
+    assert det.detectors[0]._model is not None
+    samples = {
+        "vi": "Cô ấy có mười sáu quả trứng. Cô ăn ba quả, nên còn mười ba quả. Đây là quá trình suy nghĩ để giải quyết vấn đề.",
+        "en": "She has sixteen eggs. She eats three of them, so thirteen remain. This is the reasoning used to solve the problem.",
+        "hi": "उसके पास सोलह अंडे थे। उसने तीन अंडे खा लिए और तेरह अंडे बच गए। यह समस्या को हल करने की विचार प्रक्रिया है।",
+        "th": "เธอมีไข่สิบหกฟอง กินไปสามฟอง จึงเหลือสิบสามฟอง นี่คือกระบวนการคิดเพื่อแก้ปัญหานี้",
+        "ko": "그녀는 달걀이 열여섯 개 있었다. 세 개를 먹어서 열세 개가 남았다. 이것이 문제를 해결하는 사고 과정이다.",
+        "ja": "問題を解決するための思考過程です。まず条件を確認してから答えを出します。卵は十六個で、三つ食べると十三個残ります。",
+        "zh": "她有十六个鸡蛋，吃了三个，还剩十三个。所以最后的答案是十三。这是解决问题的思考过程。",
+        "id": "Ini adalah proses berpikir untuk menyelesaikan masalah tersebut. Dia memiliki enam belas telur dan makan tiga, jadi tersisa tiga belas. Jawaban akhir adalah tiga belas.",
+    }
+    for target, text in samples.items():
+        found = det.detect(text)
+        assert found == target, (target, found)
+        score = score_thinking_language(text, target)
+        assert score.n_scored >= 1
+        assert score.in_language_95
+        assert target in score.languages
+        for other in samples:
+            if other == target:
+                continue
+            other_score = score_thinking_language(text, other)
+            assert not other_score.in_language_95
+
+    # Kana decides Japanese even when Kanji outnumber it. Han alone stays Chinese.
+    assert ScriptDetector().detect("問題を解決するための思考過程です") == "ja"
+    assert ScriptDetector().detect("这是解决问题的思考过程") == "zh"
+    assert ScriptDetector().detect("이것은 문제를 해결하기 위한 사고 과정입니다") == "ko"
+    vi_answer, vi_ok = detect_answer_language("Đáp án là mười ba quả trứng.", "vi")
+    hi_answer, hi_ok = detect_answer_language("उत्तर तेरह अंडे है।", "hi")
+    assert vi_answer == "vi" and vi_ok
+    assert hi_answer == "hi" and hi_ok
 
 
 def test_analyze_labels_english_cot() -> None:

@@ -35,10 +35,27 @@ SAMPLING: dict[str, float | int] = {
     "max_tokens": TOKEN_BUDGET,
 }
 
+LANG_CODES = frozenset({"vi", "en", "hi", "th", "ko", "ja", "zh", "id"})
+
+
+def language_from_name(name: str | None) -> str | None:
+    """Return an ISO 639-1 code embedded in a bench or source name, if one is present."""
+    key = (name or "").strip().lower().replace("-", "_")
+    for part in reversed([part for part in key.split("_") if part]):
+        if part in LANG_CODES:
+            return part
+    return None
+
+
+# Same sentence in each language. Used when mode is forced and no override is set.
 FORCED_OPENERS = {
-    "vi": "Tôi sẽ giải quyết từng bước.",
-    "en": "I will solve this step by step.",
+    "vi": "Đây là quá trình suy nghĩ để giải quyết vấn đề:",
     "hi": "यह समस्या को हल करने की विचार प्रक्रिया है:",
+    "th": "นี่คือกระบวนการคิดเพื่อแก้ปัญหา:",
+    "ko": "이것은 문제를 해결하기 위한 사고 과정입니다:",
+    "ja": "これは問題を解決するための思考過程です:",
+    "zh": "这是解决问题的思考过程:",
+    "id": "Ini adalah proses berpikir untuk menyelesaikan masalah:",
 }
 
 # Fallback when parquet `instruction` / `answer_prefix` are missing.
@@ -181,12 +198,7 @@ def bench_language(name: str | None) -> str:
     spec = SOURCES.get(raw)
     if spec is not None:
         return spec.language
-    key = f"_{raw}_"
-    if "_hi_" in key:
-        return "hi"
-    if "_en_" in key:
-        return "en"
-    return "vi"
+    return language_from_name(raw) or ""
 
 SAMPLE_LOG_FIELDS = (
     "item_id",

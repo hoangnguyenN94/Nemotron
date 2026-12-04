@@ -271,7 +271,10 @@ def build_messages(
         shots = cfg.fewshot_by_stratum.get(record.stratum) or ()
         user_override = format_mmlu_prox_prompt(record, shots)
     elif polymath_official:
-        user_override = format_polymath_prompt(record.question, lang=record.prompt_language or "vi")
+        user_override = format_polymath_prompt(
+            record.question,
+            lang=record.prompt_language or thinking_language_target,
+        )
     instruction = None
     if user_override is None:
         instruction = dataset_instruction(record.source, record.instruction)

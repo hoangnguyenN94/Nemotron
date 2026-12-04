@@ -212,6 +212,8 @@ BENCHMARKS: dict[str, BenchmarkSpec] = {
 
 def default_prompt_style(name: str) -> str:
     key = (name or "").strip().lower().replace("-", "_")
+    if key == "vmlu":
+        return "vmlu-leaderboard"
     if key.startswith("mmlu_prox"):
         return "mmlu-prox"
     if key.startswith("polymath"):

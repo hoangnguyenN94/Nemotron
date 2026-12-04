@@ -81,7 +81,10 @@ def agent_extra(
 def forced_opener(language: str, override: str | None = None) -> str:
     if override:
         return override
-    return FORCED_OPENERS.get(language, FORCED_OPENERS["en"])
+    try:
+        return FORCED_OPENERS[language]
+    except KeyError as exc:
+        raise ValueError(f"no forced opener for {language!r}") from exc
 
 
 def save_name(

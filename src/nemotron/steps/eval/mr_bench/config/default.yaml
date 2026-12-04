@@ -1,4 +1,5 @@
-# Cheap W1.1 default: Global-MGSM Vietnamese (250 items).
+# Default bench: Global-MGSM Vietnamese.
+# Named configs inherit this file. Set decode budget and thinking on those configs.
 # Set model_url / EVAL_ENDPOINT_URL and EVAL_MODEL_HANDLE before a live run.
 
 benchmark: mgsm_vi

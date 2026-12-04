@@ -68,9 +68,10 @@ uv run nemotron steps run eval/mr_l2 -c default \
 - Lone MCQ letters and numeric/LaTeX answers skip answer-language LID.
 - Unaccented Vietnamese still counts as Vietnamese.
 - The scorer is language-agnostic: identity comes only from a pluggable
-  detector vs `thinking_language_target`. Default cascade is Unicode script
-  then a Latin adapter (Vietnamese không-dấu vs English). FastText/GlotLID
-  plug in with no per-language overrides in the formula.
+  detector vs `thinking_language_target`. The default detector is FastText
+  `lid.176` (downloaded to `~/.cache/nemotron/fasttext/lid.176.bin`, or
+  `FASTTEXT_LID_MODEL`). Unicode script, then a Latin adapter (Vietnamese,
+  English, Indonesian), runs only when FastText returns no code.
 - Detector `None` plus alphabetic mass is unidentified (not an ISO code).
   Out of the denominator when any remainder was identified; if nothing was
   identified, share is 0. Maths/code/option recap stay allowed. Empty

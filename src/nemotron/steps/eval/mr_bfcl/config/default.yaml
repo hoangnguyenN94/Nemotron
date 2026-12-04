@@ -1,0 +1,18 @@
+# BFCL v4 via EvalScope. Headline metric is overall_acc.
+# Host the model first. Web-search subsets run only when SERPAPI_API_KEY is set.
+# mode=forced prefills FORCED_OPENERS for `language`.
+
+benchmark: bfcl_vi
+language: vi
+model_url: ""
+model_name: ""
+mode: free
+thinking: true
+temperature: 1.0
+top_p: 0.95
+max_tokens: 8192
+timeout: 600
+batch_size: 8
+dry_run: false
+output_dir: ./output/mr_bfcl
+api_key_name: NVIDIA_API_KEY
