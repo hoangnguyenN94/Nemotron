@@ -1403,7 +1403,6 @@ def execute_cloud(
         script_path=script_path,
         pod_nemotron_home=nemotron_home,
         repo_root=_get_env(env, "repo_root"),
-        extra_branches=tuple(_to_plain(_get_env(env, "source_branches") or [])),
     )
 
     # ── 3. Executor ──────────────────────────────────────────────────
@@ -1433,25 +1432,13 @@ def execute_cloud(
             )
             if v is not None
         )
-        # Single-node 8-GPU Lepton jobs still get MASTER_ADDR=worker-0.<job>-job-svc
-        # from lepton_env_to_pytorch.sh. torchrun then hangs 15 min on TCPStore
-        # (DistNetworkError to port 29400). Pin rendezvous to localhost.
-        nnodes_i, nproc_i = int(nnodes), int(nproc)
-        if nnodes_i <= 1:
-            default_cmd = (
-                "MASTER_ADDR=127.0.0.1 NODE_RANK=0 MASTER_PORT=29500 "
-                f"torchrun --nnodes 1 --nproc-per-node {nproc_i}"
-                " --node-rank 0 --master-addr 127.0.0.1 --master-port 29500"
-                f" -m {module_path} --config {{config}}"
-            )
-        else:
-            default_cmd = (
-                f"torchrun --nnodes {nnodes_i} --nproc-per-node {nproc_i}"
-                " --node-rank ${{NODE_RANK:-0}}"
-                " --master-addr ${{MASTER_ADDR:-127.0.0.1}}"
-                " --master-port ${{MASTER_PORT:-29500}}"
-                f" -m {module_path} --config {{config}}"
-            )
+        default_cmd = (
+            f"torchrun --nnodes {nnodes} --nproc-per-node {nproc}"
+            " --node-rank ${{NODE_RANK:-0}}"
+            " --master-addr ${{MASTER_ADDR:-127.0.0.1}}"
+            " --master-port ${{MASTER_PORT:-29500}}"
+            f" -m {module_path} --config {{config}}"
+        )
     else:
         default_cmd = f"python -m {module_path} --config {{config}}"
     effective_cmd = run_command or _get_env(env, "run_command") or default_cmd
@@ -1578,7 +1565,6 @@ def execute_cloud_ray(
         script_path=script_path,
         pod_nemotron_home=nemotron_home,
         repo_root=_get_env(env, "repo_root"),
-        extra_branches=tuple(_to_plain(_get_env(env, "source_branches") or [])),
     )
     # Make source importable on every pod (head + workers) without a per-pod
     # install step; Ray actors inherit this via env_vars.
@@ -1618,9 +1604,7 @@ def execute_cloud_ray(
         f"pip install -q {' '.join(head_pip)} 2>/dev/null || true",
         f"export PYTHONPATH={transport.pod_src_root}:${{PYTHONPATH:-}}",
         f"mkdir -p {nemotron_home}",
-        # The cluster pod keeps the config from create time. Embed this submit's
-        # config in the command so a rerun can raise the step cap.
-        f"echo {shlex.quote(env_vars['_NEMOTRON_CONFIG_B64'])} | base64 -d > {config_path}",
+        f"echo $_NEMOTRON_CONFIG_B64 | base64 -d > {config_path}",
     ]
     if transport.source_ready_marker:
         head_setup.append(_ray_node_source_sync_cmd(transport.pod_src_root, transport.source_ready_marker))
