@@ -30,6 +30,7 @@
 
 | Step | Description | Consumes | Produces |
 | --- | --- | --- | --- |
+| [data_prep/mr_sft_chat](data_prep/mr_sft_chat/) | Turn one language subset of Tiny Aya multilingual reasoning into chat-format JSONL with reasoning: each row gives one example in the subset language and one from its English originals. Drops examples that exceed the training sequence length and writes a packing blend per split for data_prep/sft_packing. | - | training_jsonl |
 | [data_prep/pretrain_prep](data_prep/pretrain_prep/) | Tokenise raw text (HF datasets or local parquet/jsonl) into Megatron bin/idx shards and emit a blend.json that pretrain/megatron_bridge and pretrain/automodel can ingest directly. | filtered_jsonl | binidx |
 | [data_prep/prompt_pool](data_prep/prompt_pool/) | Build a deduplicated, decontaminated pool of verifiable RL prompts (math, MCQ, instruction following, reasoning, code, next-action tool use) from public datasets at pinned revisions, each with a scorer-readable reference. | raw_jsonl | training_jsonl |
 | [data_prep/rl_prep](data_prep/rl_prep/) | Resolve HuggingFace dataset references in an RL data blend and shard the output JSONL into the prompt / preference layout expected by rl/nemo_rl/*. | training_jsonl | training_jsonl |
@@ -48,6 +49,7 @@
 | --- | --- | --- | --- |
 | [eval/model_eval](eval/model_eval/) | Deploy a Megatron Bridge checkpoint behind an OpenAI-compatible endpoint, or evaluate an existing hosted endpoint, with NeMo Evaluator Launcher. | checkpoint_megatron (optional) | eval_results |
 | [eval/multilingual_eff](eval/multilingual_eff/) | Accuracy and output tokens with thinking ON and OFF in English, Vietnamese and Hindi (MGSM, GSM8K, PolyMath, PluraMath, MMLU-ProX, VMLU, MILU, m-ArenaHard, τ-bench 2.0, SEATau), each paired with English on the same items, against an endpoint you host. | checkpoint_hf | eval_results |
+| [eval/mr_l2](eval/mr_l2/) | Score existing generation traces for native-reasoning L2 (`in_language_95`): word-weighted language share of thinking remainders after stripping maths, code, MCQ option recap, and copied question text. Also writes a fail-mode analysis (English CoT, English closer, mixed share, loop). | eval_traces_jsonl | eval_results |
 
 ## optimize — Model Optimization
 
@@ -75,6 +77,7 @@
 
 | Step | Description | Consumes | Produces |
 | --- | --- | --- | --- |
+| [rl/mr_gated](rl/mr_gated/) | Score unassisted rollouts with the frozen native-reasoning hard gate ({+1, 0, −1}): language fail is −1; parsed answer matching the frozen label and a closed think block is +1; otherwise 0. Label only — never gold. Uses eval/mr_l2 for L2 (`in_language_95`) and closure. Validate this reward on traces before scaling `rl/nemo_rl/rlvr` GRPO. | gated_prompt_jsonl (optional), eval_traces_jsonl | eval_results |
 | [rl/nemo_rl/anchored_rlvr](rl/nemo_rl/anchored_rlvr/) | Two-stage RL that keeps thinking-ON accuracy at lower reasoning cost: Stage 1 self-distils thinking-OFF answers from the model's own thinking-ON traces; Stage 2 runs GDPO with a solve-rate-gated length reward (NeMo-RL v0.8, LoRA). | training_jsonl, checkpoint_hf | checkpoint_hf |
 | [rl/nemo_rl/dpo](rl/nemo_rl/dpo/) | Direct Preference Optimisation alignment with NeMo-RL. Consumes a preference dataset (chosen / rejected pairs) and an SFT-trained checkpoint. | training_jsonl, checkpoint_megatron | checkpoint_megatron |
 | [rl/nemo_rl/rlhf](rl/nemo_rl/rlhf/) | RLHF with a learned judge / generative reward model on top of NeMo-RL's GRPO loop. Uses NeMo-Gym for GenRM-style comparison rewards by default. | training_jsonl, checkpoint_megatron, checkpoint_hf | checkpoint_megatron |

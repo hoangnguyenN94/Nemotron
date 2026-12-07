@@ -1,0 +1,108 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Nemotron 3 Nano 4B full SFT, Tiny Aya vi+en, drop long-think only (keep
+# loops), no GRPO holdout. Packed at 8k. GBS 16 so 4 epochs yield enough
+# optimizer steps on this small mix (unlike GBS 64 / 52 steps).
+#
+# LR 5e-6, min_lr 5e-7, warmup ~10% of train_iters. Save dir is separate
+# from the GBS-64 noloop SFT and from LoRA.
+#
+# train_iters / scheduler / save_interval are overridden at launch from
+# packed_seq * 4 / 16 (floor).
+#
+#   nemotron steps run sft/megatron_bridge -c nano4b_mr_vi_gbs16 --batch lepton_nano4b_mr_sft_gbs16
+
+run:
+  env:
+    container_image: nvcr.io/nvidia/nemo:26.08
+    env_vars:
+      FLASHINFER_WORKSPACE_BASE: /nemo_run/cache/flashinfer_workspace
+      FLASHINFER_CUBIN_DIR: /nemo_run/cache/flashinfer_cubins
+      TRITON_CACHE_DIR: /tmp/triton_cache
+      TORCHINDUCTOR_CACHE_DIR: /tmp/torchinductor_cache
+      TILELANG_CACHE_DIR: /tmp/tilelang_cache
+      TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
+      XDG_CACHE_HOME: /tmp/xdg_cache
+    mounts:
+      - ${auto_mount:git+https://github.com/NVIDIA-NeMo/Megatron-Bridge.git@0c565c9a063bc8578ec094b4eb488594ed8b033a,/opt/Megatron-Bridge}
+      - ${auto_mount:git+https://github.com/NVIDIA/Megatron-LM.git@d12f6c8c9aff51e166d872fd70151687a8e3f375,/opt/Megatron-Bridge/3rdparty/Megatron-LM}
+
+hf_model_path: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16
+trust_remote_code: true
+load_hf_weights: true
+
+recipe:
+  _target_: megatron.bridge.recipes.nemotronh.nemotron_3_nano_4b.nemotron_3_nano_4b_sft_config
+
+dataset:
+  seq_length: 8192
+  packed_sequence_specs:
+    packed_sequence_size: 8192
+    packed_train_data_path: ${oc.env:MR_SFT_PACKED_DIR}/train/splits/train
+    packed_val_data_path: ${oc.env:MR_SFT_PACKED_DIR}/valid/splits/train
+
+# 4 epochs at GBS 16. train_iters is a placeholder; launch CLI overrides it
+# from packed_seq * 4 / 16. TP=PP=CP=1, so GBS must be a multiple of 8 GPUs.
+train:
+  train_iters: 209
+  global_batch_size: 16
+  micro_batch_size: 1
+
+model:
+  seq_length: 8192
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  calculate_per_token_loss: true
+  recompute_granularity: full
+  recompute_method: uniform
+  recompute_num_layers: 1
+
+optimizer:
+  lr: 5.0e-6
+  min_lr: 5.0e-7
+
+scheduler:
+  lr_warmup_iters: 21
+  lr_decay_iters: 209
+
+# Once per epoch at GBS 16; 12 x 16 covers a small packed validation set.
+validation:
+  eval_interval: 52
+  eval_iters: 12
+
+hf_load:
+  clear_pretrained_checkpoint: false
+  inherit_save_as_load: false
+
+checkpoint_patch:
+  use_spawn_queue_for_torch_dist: true
+
+logger:
+  log_interval: 1
+  wandb_project: ${oc.select:run.wandb.project,${oc.env:WANDB_PROJECT,null}}
+  wandb_entity: ${oc.select:run.wandb.entity,${oc.env:WANDB_ENTITY,null}}
+  wandb_exp_name: ${oc.env:WANDB_NAME,sft-megatron-bridge-nano4b-mr-vi-gbs16}
+
+checkpoint:
+  save: ${oc.env:MR_SFT_OUTPUT_DIR}/sft-8k-4e
+  pretrained_checkpoint: ${oc.env:MEGATRON_PRETRAIN_PATH,null}
+  save_interval: 52
+  finetune: true
+  also_save_hf_checkpoint: true
+  fully_parallel_save: false
+  async_save: false
+  save_optim: false
+  save_rng: false

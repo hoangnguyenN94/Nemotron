@@ -93,6 +93,7 @@ uv run nemotron steps run sft/megatron_bridge \
   -c <project>/config/sft_megatron_bridge.yaml
 
 uv run nemotron steps run sft/megatron_bridge -c lightning35 --batch <profile>
+uv run nemotron steps run sft/megatron_bridge -c nano4b_mr_vi --batch lepton_nano4b_mr_sft
 ```
 
 ## Repository Layout
@@ -105,6 +106,7 @@ uv run nemotron steps run sft/megatron_bridge -c lightning35 --batch <profile>
   - `src/nemotron/steps/sft/megatron_bridge/config/lightning35.yaml` (`defaults: default.yaml` overlay)
   - `src/nemotron/steps/sft/megatron_bridge/config/super3_128k.yaml`
   - `src/nemotron/steps/sft/megatron_bridge/config/super3_256k.yaml`
+  - `src/nemotron/steps/sft/megatron_bridge/config/nano4b_mr_vi.yaml` (standalone, Nano 4B full SFT)
 - Recipe reference: `src/nemotron/recipes/nano3/stage1_sft/`, `src/nemotron/recipes/lightning35/stage1_sft/`
 
 ## Guardrails

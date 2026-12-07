@@ -21,9 +21,10 @@ All three step.py wrappers go through the same pipeline:
     3. Apply section overrides discovered dynamically from the recipe's
        dataclass fields (no hardcoded list).
     4. Select the model init source by priority: resume an existing checkpoint,
-       else finetune from a Megatron ``pretrained_checkpoint``, else build from
-       HF weights via AutoBridge. Side-effects on ``cfg.checkpoint`` are explicit
-       YAML knobs, not implicit.
+       else finetune from a Megatron ``pretrained_checkpoint`` or a local HF
+       snapshot (``is_hf_checkpoint_dir``), else build from HF weights via
+       AutoBridge. Side-effects on ``cfg.checkpoint`` are explicit YAML knobs,
+       not implicit.
     5. (Optional) Apply PEFT from the YAML ``peft:`` block. ``default_peft_config``
        lives in ``recipes.utils.finetune_utils`` on older Megatron-Bridge and
        in ``recipes.utils.dataset_utils`` on nemo:26.08 / MB 0c565c9+; if
@@ -108,6 +109,48 @@ def _checkpoint_exists_at(path: Any) -> bool:
     return bool(checkpoint_exists(str(path)))
 
 
+def _hf_base_dir_for_peft(pretrained: Any, hf_path: Any) -> str | None:
+    """Local HF full-model directory Megatron-Bridge can freeze as a PEFT base, or None.
+
+    Megatron-Bridge >= the 2026-07 refactor (nemo:26.08, MB 0c565c9) accepts an HF
+    directory as ``checkpoint.pretrained_checkpoint`` and loads it through AutoBridge
+    in its PEFT hook, so no ``convert/hf_to_megatron`` run is needed. An explicit
+    ``pretrained_checkpoint`` wins; otherwise ``hf_model_path`` is used, resolved to
+    its local snapshot when it is a model id. Older releases lack the helper and get
+    None, which keeps the Megatron-checkpoint requirement.
+    """
+    try:
+        from megatron.bridge.training.utils.checkpoint_utils import is_hf_checkpoint_dir
+    except ImportError:
+        return None
+    source = pretrained or hf_path
+    if not source:
+        return None
+    if is_hf_checkpoint_dir(str(source)):
+        return str(source)
+    if pretrained:
+        return None
+    from huggingface_hub import snapshot_download
+
+    snapshot = snapshot_download(str(hf_path))
+    return snapshot if is_hf_checkpoint_dir(snapshot) else None
+
+
+def _use_hf_pretrained_checkpoint(cfg: Any, container: dict[str, Any], source: Any, hf_path: Any) -> bool:
+    """Point ``pretrained_checkpoint`` at a local HF full-model dir if this MB can load it.
+
+    Megatron-Bridge 0c565c9 ``finetune()`` requires ``pretrained_checkpoint`` or
+    ``load`` to be a real Megatron checkpoint *or* a local HF directory
+    (``is_hf_checkpoint_dir``). Building the provider via AutoBridge is not enough.
+    """
+    hf_base = _hf_base_dir_for_peft(source, hf_path)
+    if hf_base is None:
+        return False
+    cfg.checkpoint.pretrained_checkpoint = hf_base
+    cfg.checkpoint.hf_trust_remote_code = bool(container.get("trust_remote_code", False))
+    return True
+
+
 def _maybe_load_hf_weights(cfg: Any, container: dict[str, Any]) -> None:
     """Pick the model init source by priority: resume > pretrained_checkpoint > HF.
 
@@ -116,8 +159,9 @@ def _maybe_load_hf_weights(cfg: Any, container: dict[str, Any]) -> None:
     itself. Otherwise builds the base from ``hf_model_path``. A missing ``load`` is the
     normal fresh-start case (MB just starts fresh), but an explicitly-set
     ``pretrained_checkpoint`` that has no checkpoint raises rather than silently falling
-    back to HF. PEFT (no HF path) raises if its ``pretrained_checkpoint`` base is
-    missing. Shared by SFT, PEFT, and pretrain/CPT.
+    back to HF. PEFT raises if its base is neither a Megatron checkpoint nor an HF
+    directory this Megatron-Bridge can load (see ``_hf_base_dir_for_peft``).
+    Shared by SFT, PEFT, and pretrain/CPT.
     """
     hf_path = container.get("hf_model_path")
     hf_load = dict(container.get("hf_load") or {})
@@ -134,19 +178,25 @@ def _maybe_load_hf_weights(cfg: Any, container: dict[str, Any]) -> None:
             "there. Fix the path (or unset it to start fresh / let save auto-resume)."
         )
 
-    # Inherit load = save so a re-run auto-resumes. A non-existent (recipe-default) load is
-    # the normal fresh-start case — Megatron-Bridge just starts fresh — so it is not an error.
+    # Inherit load = save so a re-run auto-resumes, but only when save already holds a
+    # Megatron checkpoint. Pointing load at an empty save dir lets finetune() pass its
+    # None-check, then _should_load_checkpoint raises FileNotFoundError.
     if hf_load.get("inherit_save_as_load", True) and getattr(cfg.checkpoint, "load", None) is None:
-        cfg.checkpoint.load = cfg.checkpoint.save
+        if _checkpoint_exists_at(getattr(cfg.checkpoint, "save", None)):
+            cfg.checkpoint.load = cfg.checkpoint.save
 
     # PEFT always needs its frozen base from pretrained_checkpoint — even when resuming
-    # an adapter run via `load` — and has no HF fallback. Validate it before launch.
+    # an adapter run via `load`. Validate it before launch.
     if is_peft and not _checkpoint_exists_at(pretrained):
-        raise ValueError(
-            "PEFT requires checkpoint.pretrained_checkpoint to point at an existing Megatron "
-            f"checkpoint (set MEGATRON_PRETRAIN_PATH or pass checkpoint.pretrained_checkpoint=); "
-            f"got {pretrained!r}."
-        )
+        if not _use_hf_pretrained_checkpoint(cfg, container, pretrained, hf_path):
+            raise ValueError(
+                "PEFT requires checkpoint.pretrained_checkpoint to point at an existing Megatron "
+                f"checkpoint (set MEGATRON_PRETRAIN_PATH or pass checkpoint.pretrained_checkpoint=); "
+                f"got {pretrained!r}."
+            )
+        # Megatron-Bridge loads the HF directory itself; AutoBridge must not build the
+        # model here, or the base weights would be loaded twice.
+        return
 
     # Skip AutoBridge when a checkpoint is already available to resume from (load/save).
     if any(_checkpoint_exists_at(getattr(cfg.checkpoint, k, None)) for k in ("load", "save")):
@@ -156,6 +206,8 @@ def _maybe_load_hf_weights(cfg: Any, container: dict[str, Any]) -> None:
     if pretrained:
         if _checkpoint_exists_at(pretrained):
             return
+        if _use_hf_pretrained_checkpoint(cfg, container, pretrained, hf_path):
+            return
         raise FileNotFoundError(
             f"checkpoint.pretrained_checkpoint is set to {pretrained!r} but no Megatron "
             "checkpoint was found there. Fix the path (or unset it to start from HF)."
@@ -163,6 +215,12 @@ def _maybe_load_hf_weights(cfg: Any, container: dict[str, Any]) -> None:
 
     if not hf_path:
         return
+
+    # Fresh SFT on MB 0c565c9+: finetune() needs an on-disk pretrained checkpoint.
+    # A local HF snapshot is valid (is_hf_checkpoint_dir); AutoBridge-into-provider is not.
+    if container.get("load_hf_weights", True) and _use_hf_pretrained_checkpoint(cfg, container, None, hf_path):
+        return
+
     from megatron.bridge.models.conversion.auto_bridge import AutoBridge
 
     bridge = AutoBridge.from_hf_pretrained(hf_path, trust_remote_code=container.get("trust_remote_code", False))

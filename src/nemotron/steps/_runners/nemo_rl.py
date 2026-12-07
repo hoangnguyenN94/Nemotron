@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -32,13 +33,31 @@ def exec_nemo_rl_example(*, default_config: Path, upstream_script: str, descript
     os.execvp(cmd[0], cmd)
 
 
+def register_configured_plugins(config_path: Path, overrides: list[str] | None = None) -> None:
+    """Import ``env.plugins`` and call ``register()`` in this process.
+
+    NeMo-RL reads ``ENV_REGISTRY`` inside ``run_grpo``. ``os.execvp`` would drop
+    that registration, so the caller has to stay in-process.
+    """
+    plugins = OmegaConf.select(
+        load_nemo_rl_step_config(config_path, overrides or []),
+        "env.plugins",
+        default=None,
+    )
+    for name in plugins or []:
+        module = importlib.import_module(str(name))
+        register = getattr(module, "register", None)
+        if callable(register):
+            register()
+
+
 def exec_or_run_nemo_rl_grpo(
     *,
     default_config: Path,
     upstream_script: str,
     description: str,
 ) -> None:
-    """Run GRPO through NeMo-Gym mode when requested, otherwise exec an upstream example."""
+    """Run GRPO through NeMo-Gym mode when requested, otherwise the upstream example."""
     args, overrides = parse_nemo_rl_args(default_config=default_config, description=description)
     config_path = Path(args.config)
 
@@ -48,8 +67,11 @@ def exec_or_run_nemo_rl_grpo(
         run_nemo_gym_grpo(config_path=config_path, overrides=overrides)
         return
 
-    cmd = [sys.executable, upstream_script, "--config", str(config_path), *overrides]
-    os.execvp(cmd[0], cmd)
+    register_configured_plugins(config_path, overrides)
+    import runpy
+
+    sys.argv = [upstream_script, "--config", str(config_path), *overrides]
+    runpy.run_path(upstream_script, run_name="__main__")
 
 
 def parse_nemo_rl_args(

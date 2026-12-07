@@ -1,0 +1,110 @@
+# Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Nemotron 3 Nano 4B attention-only LoRA on Tiny Aya vi+en (loop/long-think
+# dropped), packed at 8k. Same data as sft/nano4b_mr_vi. Only the 4 attention
+# layers are adapted (linear_qkv, linear_proj); MLP and Mamba stay frozen.
+#
+# Standalone: the 4B PEFT recipe takes no arguments, so recipe is `_target_` only.
+#
+# Required env: MR_SFT_PACKED_DIR, MR_SFT_OUTPUT_DIR
+#
+#   nemotron steps run peft/megatron_bridge -c nano4b_mr_vi_attn --batch lepton_nano4b_mr_lora_attn
+
+run:
+  env:
+    container_image: nvcr.io/nvidia/nemo:26.08
+    env_vars:
+      FLASHINFER_WORKSPACE_BASE: /nemo_run/cache/flashinfer_workspace
+      FLASHINFER_CUBIN_DIR: /nemo_run/cache/flashinfer_cubins
+      TRITON_CACHE_DIR: /tmp/triton_cache
+      TORCHINDUCTOR_CACHE_DIR: /tmp/torchinductor_cache
+      TILELANG_CACHE_DIR: /tmp/tilelang_cache
+      TORCH_EXTENSIONS_DIR: /tmp/torch_extensions
+      XDG_CACHE_HOME: /tmp/xdg_cache
+    mounts:
+      - ${auto_mount:git+https://github.com/NVIDIA-NeMo/Megatron-Bridge.git@0c565c9a063bc8578ec094b4eb488594ed8b033a,/opt/Megatron-Bridge}
+      - ${auto_mount:git+https://github.com/NVIDIA/Megatron-LM.git@d12f6c8c9aff51e166d872fd70151687a8e3f375,/opt/Megatron-Bridge/3rdparty/Megatron-LM}
+
+hf_model_path: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16
+trust_remote_code: true
+
+recipe:
+  _target_: megatron.bridge.recipes.nemotronh.nemotron_3_nano_4b.nemotron_3_nano_4b_peft_config
+
+peft:
+  type: lora
+  dim: 16
+  alpha: 32
+  dropout: 0.0
+  target_modules:
+    - linear_qkv
+    - linear_proj
+
+dataset:
+  seq_length: 8192
+  packed_sequence_specs:
+    packed_sequence_size: 8192
+    packed_train_data_path: ${oc.env:MR_SFT_PACKED_DIR}/train/splits/train
+    packed_val_data_path: ${oc.env:MR_SFT_PACKED_DIR}/valid/splits/train
+
+# After loop/long-think drop, packing produced 836 packed 8k sequences.
+# 836 * 3 epochs / GBS 16 = 157 steps. TP=PP=CP=1, DP = GPU count.
+train:
+  train_iters: 157
+  global_batch_size: 16
+  micro_batch_size: 1
+
+model:
+  seq_length: 8192
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+
+optimizer:
+  lr: 5.0e-5
+  min_lr: 0.0
+
+scheduler:
+  lr_warmup_iters: 8
+  lr_decay_iters: 157
+
+# Held-out loss once per epoch.
+validation:
+  eval_interval: 52
+  eval_iters: 12
+
+hf_load:
+  clear_pretrained_checkpoint: false
+  inherit_save_as_load: false
+
+checkpoint_patch:
+  use_spawn_queue_for_torch_dist: true
+
+logger:
+  log_interval: 5
+  wandb_project: ${oc.select:run.wandb.project,${oc.env:WANDB_PROJECT,null}}
+  wandb_entity: ${oc.select:run.wandb.entity,${oc.env:WANDB_ENTITY,null}}
+  wandb_exp_name: ${oc.env:WANDB_NAME,peft-megatron-bridge-nano4b-mr-vi-attn}
+
+checkpoint:
+  save: ${oc.env:MR_SFT_OUTPUT_DIR}/lora-r16-attn-8k
+  pretrained_checkpoint: ${oc.env:MEGATRON_PRETRAIN_PATH,null}
+  save_interval: 52
+  finetune: true
+  also_save_hf_checkpoint: true
+  fully_parallel_save: false
+  async_save: false
+  save_optim: false
+  save_rng: false
